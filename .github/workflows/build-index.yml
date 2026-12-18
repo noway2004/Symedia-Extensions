@@ -1,0 +1,45 @@
+name: Build Symedia Extensions Index
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "extensions/**"
+      - "scripts/build_index.py"
+      - ".github/workflows/build-index.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node (for JS syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Audit, pack .smpkg, and update index.json
+        run: python3 scripts/build_index.py --repo "${{ github.repository }}" --branch main
+
+      - name: Commit updated packages and index.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/ index.json
+          if git diff --cached --quiet; then
+            echo "No package or index changes."
+          else
+            git commit -m "chore: rebuild extension packages and index.json [skip ci]"
+            git push
+          fi
