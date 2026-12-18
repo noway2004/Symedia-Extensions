@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-Audit, pack (.smpkg), and generate Symedia third-party market index.json.
+Audit, pack (.smpkg), generate Symedia third-party market index.json,
+and optionally refresh GitHub Releases download statistics in README.md.
 
 Usage:
   python scripts/build_index.py \
       --repo noway2004/Symedia-Extensions \
-      --branch main
+      --mode release \
+      --release-tag packages \
+      --update-stats
 """
 
 import argparse
@@ -15,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.request
 import zipfile
 from datetime import datetime, timezone
 
@@ -22,6 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXT_ROOT = os.path.join(ROOT, "extensions")
 DIST_ROOT = os.path.join(ROOT, "dist")
 INDEX_PATH = os.path.join(ROOT, "index.json")
+README_PATH = os.path.join(ROOT, "README.md")
 
 ID_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+){2,}$")
 VER_RE = re.compile(r"^[A-Za-z0-9]+(?:[.+_-][A-Za-z0-9]+)*$")
@@ -84,13 +89,11 @@ def audit_extension_dir(ext_dir: str) -> tuple[dict, list[str]]:
     if not name or len(name) > 128:
         raise ValueError(f"{manifest_path}: invalid name")
 
-    # Static JS safety checks
     js_text = j_bytes.decode("utf-8")
     for pat, msg in FORBIDDEN_JS_PATTERNS:
         if re.search(pat, js_text):
             raise ValueError(f"{main_path}: {msg}")
 
-    # Optional node --check syntax verification if node is available
     try:
         res = subprocess.run(["node", "--check", main_path], capture_output=True, text=True)
         if res.returncode != 0:
@@ -119,10 +122,73 @@ def pack_deterministic(ext_dir: str, files: list[str], out_path: str) -> tuple[i
     return len(pkg_bytes), hashlib.sha256(pkg_bytes).hexdigest()
 
 
+def fetch_release_download_counts(repo: str) -> dict[str, int]:
+    """Sum GitHub Releases asset download_count per extension ID across all releases."""
+    counts: dict[str, int] = {}
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Symedia-Extensions-Builder"}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            releases = json.loads(resp.read().decode("utf-8", errors="replace"))
+        for rel in releases if isinstance(releases, list) else []:
+            for asset in rel.get("assets") or []:
+                aname = str(asset.get("name") or "")
+                if not aname.endswith(".smpkg"):
+                    continue
+                # Format: <id>-<version>.smpkg
+                stem = aname[:-6]
+                m = re.match(r"^([a-z0-9-]+(?:\.[a-z0-9-]+){2,})-(.+)$", stem)
+                if m:
+                    ext_id = m.group(1)
+                    counts[ext_id] = counts.get(ext_id, 0) + int(asset.get("download_count") or 0)
+    except Exception as exc:
+        print(f"[WARN] failed to fetch GitHub Releases stats: {exc}", file=sys.stderr)
+    return counts
+
+
+def update_readme_stats(entries: list[dict], counts: dict[str, int]) -> None:
+    if not os.path.exists(README_PATH):
+        return
+    txt = open(README_PATH, encoding="utf-8").read()
+    start_marker = "<!-- STATS_START -->"
+    end_marker = "<!-- STATS_END -->"
+    if start_marker not in txt or end_marker not in txt:
+        return
+
+    lines = [
+        "| 扩展名 | ID | 最新版本 | 累计安装/下载 | 说明 |",
+        "| :--- | :--- | :---: | :---: | :--- |",
+    ]
+    for e in entries:
+        dl = counts.get(e["id"], 0)
+        lines.append(
+            f"| **{e['name']}** | `{e['id']}` | `{e['version']}` | **{dl}** 次 | {e.get('description', '')} |"
+        )
+    table_md = "\n".join(lines)
+    new_block = f"{start_marker}\n{table_md}\n{end_marker}"
+    updated = re.sub(
+        re.escape(start_marker) + r"[\s\S]*?" + re.escape(end_marker),
+        new_block,
+        txt,
+        count=1,
+    )
+    if updated != txt:
+        with open(README_PATH, "w", encoding="utf-8", newline="\n") as f:
+            f.write(updated)
+        print("[OK] updated README.md install stats table")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build Symedia extension packages and index.json")
     parser.add_argument("--repo", default="noway2004/Symedia-Extensions", help="GitHub owner/repo")
-    parser.add_argument("--branch", default="main", help="Git branch for raw download URLs")
+    parser.add_argument("--branch", default="main", help="Git branch for homepage & raw URLs")
+    parser.add_argument("--mode", choices=["release", "raw"], default="release", help="Download URL hosting mode")
+    parser.add_argument("--release-tag", default="packages", help="GitHub Release tag for .smpkg assets")
+    parser.add_argument("--update-stats", action="store_true", help="Refresh README.md install counts from GitHub Releases")
     args = parser.parse_args()
 
     if not os.path.isdir(EXT_ROOT):
@@ -130,8 +196,6 @@ def main() -> int:
         return 1
 
     os.makedirs(DIST_ROOT, exist_ok=True)
-
-    # Clean old dist packages that are no longer in extensions/
     expected_pkgs: set[str] = set()
     entries: list[dict] = []
 
@@ -150,13 +214,18 @@ def main() -> int:
         size, sha256 = pack_deterministic(ext_dir, files, out_path)
         expected_pkgs.add(pkg_name)
 
+        if args.mode == "release":
+            download_url = f"https://github.com/{args.repo}/releases/download/{args.release_tag}/{pkg_name}"
+        else:
+            download_url = f"https://raw.githubusercontent.com/{args.repo}/{args.branch}/dist/{pkg_name}"
+
         entry = {
             "id": ext_id,
             "version": version,
             "sdk_version": str(manifest["sdk_version"]),
             "name": manifest["name"],
             "description": manifest.get("description", ""),
-            "download_url": f"https://raw.githubusercontent.com/{args.repo}/{args.branch}/dist/{pkg_name}",
+            "download_url": download_url,
             "size": size,
             "sha256": sha256,
             "homepage": f"https://github.com/{args.repo}/tree/{args.branch}/extensions/{dirname}",
@@ -171,7 +240,6 @@ def main() -> int:
             os.remove(os.path.join(DIST_ROOT, fn))
             print(f"[CLEAN] removed stale dist/{fn}")
 
-    # Preserve generated_at if entries did not change (keeps CI commits clean)
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if os.path.exists(INDEX_PATH):
         try:
@@ -189,7 +257,11 @@ def main() -> int:
         json.dump(index_doc, f, ensure_ascii=False, indent=2)
         f.write("\n")
 
-    print(f"[DONE] wrote {INDEX_PATH} with {len(entries)} extension(s)")
+    if args.update_stats:
+        counts = fetch_release_download_counts(args.repo)
+        update_readme_stats(entries, counts)
+
+    print(f"[DONE] wrote {INDEX_PATH} with {len(entries)} extension(s) (mode={args.mode})")
     return 0
 
 

@@ -1,6 +1,9 @@
 # Symedia Extensions 第三方扩展源
 
-本仓库托管适用于 **Symedia Go（SDK v2 / `v1.0.60.15-go` 及以上）** 的实用扩展，已配置 GitHub Actions 自动审计、打包 `.smpkg` 与生成 `index.json` 索引。
+![累计安装下载](https://img.shields.io/github/downloads/noway2004/Symedia-Extensions/total?label=%E7%B4%AF%E8%AE%A1%E5%AE%89%E8%A3%85%E4%B8%8B%E8%BD%BD&color=007AFF)
+![最新发布](https://img.shields.io/github/downloads/noway2004/Symedia-Extensions/packages/total?label=Releases%20%E4%B8%8B%E8%BD%BD&color=2EA043)
+
+本仓库托管适用于 **Symedia Go（SDK v2 / `v1.0.60.15-go` 及以上）** 的实用扩展，通过 GitHub Actions 自动执行静态安全审计、打包 `.smpkg` 并发布到 **GitHub Releases**（自带精准下载/安装统计）与 `index.json` 订阅源。
 
 ---
 
@@ -19,12 +22,16 @@
 
 ---
 
-## 二、已收录扩展
+## 二、已收录扩展与安装统计
 
-| 扩展名 | ID | 版本 | 说明 |
-| :--- | :--- | :---: | :--- |
-| **热播自动订阅** | `org.symedia.hot-auto-subscribe` | `1.0.1` | 每天从豆瓣、腾讯、优酷、爱奇艺、芒果、日番与 BangumiTV 六大平台筛选热播电影与剧集，按季检查 Emby 库存并自动订阅缺集 |
-| **MoviePilot 订阅同步** | `org.symedia.mp-subscribe-sync` | `2.0.1` | MoviePilot 与 Symedia 双向订阅互通（电影 + 剧集，只增不删），支持通过「自建服务端点」适配任意公网自定义端口或内网直连 MoviePilot，支持 Emby 查重、缺集续订与总集数纠偏 |
+<!-- STATS_START -->
+| 扩展名 | ID | 最新版本 | 累计安装/下载 | 说明 |
+| :--- | :--- | :---: | :---: | :--- |
+| **热播自动订阅** | `org.symedia.hot-auto-subscribe` | `1.0.1` | **0** 次 | 每天 08:30 从六个平台的热播榜筛选电影和剧集，按季检查 Emby 库存并订阅缺少的内容。 |
+| **MoviePilot 订阅同步** | `org.symedia.mp-subscribe-sync` | `2.0.1` | **0** 次 | MoviePilot 与 Symedia 双向订阅互通（电影+剧集，只增不删），通过自建服务端点通用适配任意公网/内网 MoviePilot 实例，支持 Emby 查重、缺集续订与总集数纠偏。 |
+<!-- STATS_END -->
+
+> 统计数据来自 GitHub Releases 原生资产下载计数（顶部徽标实时更新，表格每天自动刷新，也可在 [Releases 页面](https://github.com/noway2004/Symedia-Extensions/releases/tag/packages) 查看每个版本的实时安装次数）。
 
 ---
 
@@ -41,5 +48,5 @@
 
 ## 四、维护与新增扩展（自动构建）
 
-1. 在 `extensions/<扩展ID>/` 下放入扩展源文件（仅允许 `manifest.json`、`main.js` 及可选 `icon.png`）；
-2. 推送到 `main` 分支后，GitHub Actions（`.github/workflows/build-index.yml`）会自动执行静态审计、打包 `dist/<id>-<version>.smpkg` 并更新根目录 `index.json`。
+1. 在 `extensions/<扩展ID>/` 下放入或更新扩展源文件（发新版本请递增 `manifest.json` 的 `version`，历史版本资产下载计数会自动保留累计）；
+2. 推送到 `main` 分支后，GitHub Actions 会自动审计打包、上传新 `.smpkg` 至 GitHub Release `packages`、更新 `index.json` 并刷新安装统计。
