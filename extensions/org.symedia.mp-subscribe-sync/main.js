@@ -1,5 +1,6 @@
 const ENDPOINT_ID = "moviepilot";
 const CURSOR_KEY = "mp_sync_cursor_v3";
+const PUSHED_MP_KEY = "mp_pushed_keys_v1";
 const MAX_KV_BYTES = 54 * 1024;
 const MAX_RECORDS = 160;
 const PAUSE_SIGNAL = Symbol("pause");
@@ -206,7 +207,16 @@ function normalizeSymediaItem(sub) {
     };
 }
 
-function buildWorkQueue(mpRaw, symRaw, settings, stats, records) {
+function savePushedMpSafe(pushedMap) {
+    const keys = Object.keys(pushedMap);
+    while (keys.length > 0 && jsonByteLen(pushedMap) > MAX_KV_BYTES) {
+        const drop = keys.shift();
+        delete pushedMap[drop];
+    }
+    symedia.kv.set({ key: PUSHED_MP_KEY, value: pushedMap });
+}
+
+function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp) {
     const direction = asStr(settings.sync_direction || "both");
     const doMpToSym = direction === "both" || direction === "mp_to_symedia";
     const doSymToMp = direction === "both" || direction === "symedia_to_mp";
@@ -359,6 +369,11 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records) {
             seenSym.add(key);
 
             if (mpAllKeys.has(key)) {
+                stats.already_synced += 1;
+                continue;
+            }
+            const shortKey = `${s.type === "movie" ? "m" : "t"}:${s.tmdbId}:${s.season}`;
+            if (pushedMp && pushedMp[shortKey] !== undefined && s.totalEp <= asInt(pushedMp[shortKey], 0)) {
                 stats.already_synced += 1;
                 continue;
             }
@@ -530,7 +545,8 @@ function main(ctx) {
 
     if (input.action === "clear_state") {
         symedia.kv.delete(CURSOR_KEY);
-        symedia.log.info("已清空 MoviePilot 同步断点缓存");
+        symedia.kv.delete(PUSHED_MP_KEY);
+        symedia.log.info("已清空 MoviePilot 同步断点缓存与反向推送去重记录");
         return {
             metrics: [{ label: "状态", value: "已重置" }],
             records: []
@@ -555,6 +571,10 @@ function main(ctx) {
         hadSavedCursor = Boolean(state);
     }
 
+    const pushedMpRaw = symedia.kv.get(PUSHED_MP_KEY);
+    const pushedMp = pushedMpRaw && typeof pushedMpRaw === "object" && !Array.isArray(pushedMpRaw) ? pushedMpRaw : {};
+    let pushedMpDirty = false;
+
     if (!state) {
         const mpRaw = fetchMpSubscribes(settings);
         const symRaw = listAllSymediaSubscribes();
@@ -570,7 +590,7 @@ function main(ctx) {
             failed: 0
         };
         const records = [];
-        const tasks = buildWorkQueue(mpRaw, symRaw, settings, stats, records);
+        const tasks = buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp);
         state = {
             index: 0,
             tasks,
@@ -758,18 +778,39 @@ function main(ctx) {
 
                 const mpRes = createMpSubscribe(settings, task);
                 if (mpRes && mpRes.success === false) {
-                    stats.failed += 1;
-                    pushRecord(records, {
-                        direction: dirLabel,
-                        type_label: typeLabel,
-                        title: task.n,
-                        year: task.y || "",
-                        season: type === "tv" ? `S${season}` : "-",
-                        ep_info: formatEpInfo(task, task.se),
-                        tmdb_id: task.id,
-                        reason: `MP 拒绝: ${asStr(mpRes.message) || "未知错误"}`
-                    });
+                    const msg = asStr(mpRes.message) || "未知错误";
+                    if (type === "tv" && asInt(task.te, 0) === 0 && msg.indexOf("总集数") !== -1) {
+                        const shortKey = `${task.t}:${task.id}:${season}`;
+                        pushedMp[shortKey] = 0;
+                        pushedMpDirty = true;
+                        stats.filtered += 1;
+                        pushRecord(records, {
+                            direction: dirLabel,
+                            type_label: typeLabel,
+                            title: task.n,
+                            year: task.y || "",
+                            season: `S${season}`,
+                            ep_info: formatEpInfo(task, task.se),
+                            tmdb_id: task.id,
+                            reason: "暂未获取到总集数，等待集数更新后再同步"
+                        });
+                    } else {
+                        stats.failed += 1;
+                        pushRecord(records, {
+                            direction: dirLabel,
+                            type_label: typeLabel,
+                            title: task.n,
+                            year: task.y || "",
+                            season: type === "tv" ? `S${season}` : "-",
+                            ep_info: formatEpInfo(task, task.se),
+                            tmdb_id: task.id,
+                            reason: `MP 拒绝: ${msg}`
+                        });
+                    }
                 } else {
+                    const shortKey = `${task.t}:${task.id}:${season}`;
+                    pushedMp[shortKey] = Math.max(asInt(pushedMp[shortKey], 0), asInt(task.te, 0));
+                    pushedMpDirty = true;
                     stats.created_mp += 1;
                     createdMp.push({ type, tmdb_id: task.id, season, title: task.n });
                     pushRecord(records, {
@@ -826,6 +867,10 @@ function main(ctx) {
         succeeded: (stats.created_sm || 0) + (stats.created_mp || 0) + (stats.updated_ep || 0),
         failed: stats.failed || 0
     };
+
+    if (pushedMpDirty) {
+        savePushedMpSafe(pushedMp);
+    }
 
     if (paused === PAUSE_SIGNAL && index < tasks.length) {
         state.index = index;

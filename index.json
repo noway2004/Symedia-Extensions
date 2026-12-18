@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-18T06:25:35Z",
+  "generated_at": "2026-12-18T20:13:16Z",
   "entries": [
     {
       "id": "org.symedia.hot-auto-subscribe",
@@ -8,19 +8,19 @@
       "name": "热播自动订阅",
       "description": "每天 08:30 从六个平台的热播榜筛选电影和剧集，按季检查 Emby 库存并订阅缺少的内容。",
       "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.hot-auto-subscribe-1.0.1.smpkg",
-      "size": 12260,
-      "sha256": "685e24487f0467711e7238f59f3e895fb712aab24966264d49774150fba76a7d",
+      "size": 12406,
+      "sha256": "fb36b9fb65260faad21be986a959899843f0eeee84b260b372bc70ea7730e3f5",
       "homepage": "https://github.com/noway2004/Symedia-Extensions/tree/main/extensions/org.symedia.hot-auto-subscribe"
     },
     {
       "id": "org.symedia.mp-subscribe-sync",
-      "version": "2.0.1",
+      "version": "2.0.2",
       "sdk_version": "2",
       "name": "MoviePilot 订阅同步",
       "description": "MoviePilot 与 Symedia 双向订阅互通（电影+剧集，只增不删），通过自建服务端点通用适配任意公网/内网 MoviePilot 实例，支持 Emby 查重、缺集续订与总集数纠偏。",
-      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.mp-subscribe-sync-2.0.1.smpkg",
-      "size": 10140,
-      "sha256": "5bc04d895c126aff344dbac41ec5c5f01ea4df19aec6c4198a572338d0cdfbdd",
+      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.mp-subscribe-sync-2.0.2.smpkg",
+      "size": 10627,
+      "sha256": "749e779ba5dab1c30318469bdf3b5127457648e6d62a5dc79fbe626935f449d5",
       "homepage": "https://github.com/noway2004/Symedia-Extensions/tree/main/extensions/org.symedia.mp-subscribe-sync"
     }
   ]
