@@ -1,0 +1,117 @@
+{
+  "id": "org.symedia.hot-auto-subscribe",
+  "name": "热播自动订阅",
+  "description": "每天 08:30 从六个平台的热播榜筛选电影和剧集，按季检查 Emby 库存并订阅缺少的内容。",
+  "version": "1.0.1",
+  "sdk_version": "2",
+  "settings_schema_version": 1,
+  "required_features": ["http.credential_proxy", "media.resolve", "runtime.budget", "runtime.checkpoint", "jobs.runtime"],
+  "permissions": ["settings.get", "log.info", "log.warn", "http.request", "http.proxy", "discover.provide", "tmdb.read", "douban.read", "subscriptions.read", "subscriptions.create", "emby.read", "kv.read", "kv.write", "notify.send"],
+  "allowed_hosts": ["m.douban.com", "api.themoviedb.org", "mesh.if.iqiyi.com", "api.bgm.tv"],
+  "http": {"methods": ["GET", "POST"]},
+  "credentials": [
+    {"ref": "tmdb_api_key", "placement": "query", "name": "api_key", "hosts": ["api.themoviedb.org"], "methods": ["GET"]},
+    {"ref": "bgm_access_token", "placement": "bearer", "hosts": ["api.bgm.tv"], "methods": ["GET", "POST"]}
+  ],
+  "schedule": {"cron": "30 8 * * *", "timezone": "Asia/Shanghai"},
+  "discover": {
+    "id": "hot_charts", "title": "热播榜单", "media_types": ["movie", "tv"],
+    "filters": [
+      {"key": "source", "label": "榜单", "type": "select", "default": "douban_movie_hot", "options": [
+        {"label": "豆瓣·热门电影", "value": "douban_movie_hot"},
+        {"label": "豆瓣·热门电视剧", "value": "douban_tv_hot"},
+        {"label": "豆瓣·热门综艺", "value": "douban_variety"},
+        {"label": "豆瓣·热门美剧", "value": "douban_us"},
+        {"label": "豆瓣·热门韩剧", "value": "douban_kr"},
+        {"label": "腾讯视频·热播电视剧", "value": "tencent_tv"},
+        {"label": "腾讯视频·热播动漫", "value": "tencent_anime"},
+        {"label": "优酷·热播电视剧", "value": "youku_tv"},
+        {"label": "优酷·热播动漫", "value": "youku_anime"},
+        {"label": "爱奇艺·热播电视剧", "value": "iqiyi_tv"},
+        {"label": "爱奇艺·热播动漫", "value": "iqiyi_anime"},
+        {"label": "芒果TV·热播电视剧", "value": "mango_tv"},
+        {"label": "芒果TV·热播动漫", "value": "mango_anime"},
+        {"label": "日番热门", "value": "jp_anime_hot"},
+        {"label": "BangumiTV·当季新番", "value": "bangumi_calendar"},
+        {"label": "BangumiTV·近期热度", "value": "bangumi_hot"}
+      ]}
+    ]
+  },
+  "ui": {
+    "schema_version": 2,
+    "title": "热播自动订阅",
+    "settings": [
+      {"key": "sources", "type": "multi_select", "label": "同步榜单", "default": [
+        "douban_movie_hot", "douban_tv_hot", "douban_variety", "douban_us", "douban_kr", "tencent_tv", "tencent_anime", "youku_tv",
+        "youku_anime", "iqiyi_tv", "iqiyi_anime", "mango_tv", "mango_anime", "jp_anime_hot", "bangumi_calendar", "bangumi_hot"
+      ], "options": [
+        {"label": "豆瓣·热门电影", "value": "douban_movie_hot"},
+        {"label": "豆瓣·热门电视剧", "value": "douban_tv_hot"},
+        {"label": "豆瓣·热门综艺", "value": "douban_variety"},
+        {"label": "豆瓣·热门美剧", "value": "douban_us"},
+        {"label": "豆瓣·热门韩剧", "value": "douban_kr"},
+        {"label": "腾讯视频·热播电视剧", "value": "tencent_tv"},
+        {"label": "腾讯视频·热播动漫", "value": "tencent_anime"},
+        {"label": "优酷·热播电视剧", "value": "youku_tv"},
+        {"label": "优酷·热播动漫", "value": "youku_anime"},
+        {"label": "爱奇艺·热播电视剧", "value": "iqiyi_tv"},
+        {"label": "爱奇艺·热播动漫", "value": "iqiyi_anime"},
+        {"label": "芒果TV·热播电视剧", "value": "mango_tv"},
+        {"label": "芒果TV·热播动漫", "value": "mango_anime"},
+        {"label": "日番热门", "value": "jp_anime_hot"},
+        {"label": "BangumiTV·当季新番", "value": "bangumi_calendar"},
+        {"label": "BangumiTV·近期热度", "value": "bangumi_hot"}
+      ]},
+      {"key": "recent_days", "type": "number", "label": "近期播出天数", "default": 120, "min": 1, "step": 1},
+      {"key": "limit_per_source", "type": "number", "label": "每榜条数", "default": 15, "min": 1, "max": 50, "step": 1},
+      {"key": "min_year", "type": "number", "label": "最早年份", "default": 2025, "min": 0},
+      {"key": "max_year", "type": "number", "label": "最晚年份", "default": 0, "min": 0},
+      {"key": "min_vote", "type": "number", "label": "最低评分", "default": 0, "min": 0, "max": 10, "step": 0.1},
+      {"key": "allow_unrated", "type": "boolean", "label": "允许暂无评分", "default": true},
+      {"key": "exclude_keywords", "type": "tags", "label": "排除词", "default": ["先导片", "幕后", "花絮", "演唱会", "晚会"]},
+      {"key": "group_overrides", "type": "repeater", "label": "平台筛选", "row_id_field": "group", "max_items": 6, "item_fields": [
+        {"key": "group", "type": "select", "label": "平台", "required": true, "options": [
+          {"label": "豆瓣", "value": "douban"}, {"label": "腾讯视频", "value": "tencent"},
+          {"label": "优酷", "value": "youku"}, {"label": "爱奇艺", "value": "iqiyi"},
+          {"label": "芒果TV", "value": "mango"}, {"label": "日番和 BangumiTV", "value": "anime"}
+        ]},
+        {"key": "limit", "type": "number", "label": "每榜条数", "min": 1, "max": 50, "step": 1},
+        {"key": "min_year", "type": "number", "label": "最早年份", "min": 0},
+        {"key": "max_year", "type": "number", "label": "最晚年份", "min": 0},
+        {"key": "min_vote", "type": "number", "label": "最低评分", "min": 0, "max": 10, "step": 0.1},
+        {"key": "allow_unrated", "type": "select", "label": "暂无评分", "default": "inherit", "options": [
+          {"label": "沿用全局", "value": "inherit"}, {"label": "允许", "value": 1}, {"label": "排除", "value": 0}
+        ]},
+        {"key": "exclude_keywords", "type": "tags", "label": "追加排除词"}
+      ]},
+      {"key": "blocked_titles", "type": "tags", "label": "屏蔽片名"},
+      {"key": "blocked_tmdb_ids", "type": "tags", "label": "屏蔽 TMDB ID"},
+      {"key": "target_id", "type": "resource_picker", "resource_kind": "subscription_target", "label": "订阅目标"},
+      {"key": "emby_server_id", "type": "resource_picker", "resource_kind": "emby_server", "label": "Emby 服务器"},
+      {"key": "skip_in_emby", "type": "boolean", "label": "跳过 Emby 已有电影和完整剧季", "default": true},
+      {"key": "dry_run", "type": "boolean", "label": "仅预览", "default": false},
+      {"key": "notify_on_create", "type": "boolean", "label": "新增订阅时通知", "default": true},
+      {"key": "tmdb_api_key", "type": "secret", "label": "TMDB API Key"},
+      {"key": "bgm_access_token", "type": "secret", "label": "Bangumi Access Token"},
+      {"key": "use_proxy", "type": "boolean", "label": "TMDB 和 Bangumi 使用宿主代理", "default": false}
+    ],
+    "actions": [
+      {"id": "run", "label": "同步榜单", "action": "run", "variant": "primary"},
+      {"id": "preview", "label": "预览订阅", "action": "run", "input": {"dry_run": true}},
+      {"id": "clear", "label": "清空历史", "action": "run", "variant": "danger", "confirm_text": "清空全部热播订阅历史？", "input": {"action": "clear_history"}}
+    ],
+    "views": [
+      {"id": "metrics", "type": "stats", "title": "同步统计", "source": "metrics"},
+      {"id": "records", "type": "table", "title": "处理记录", "source": "records", "fields": [
+        {"key": "source", "label": "榜单"}, {"key": "title", "label": "片名"}, {"key": "year", "label": "年份"},
+        {"key": "season", "label": "季"}, {"key": "vote", "label": "评分"}, {"key": "tmdb_id", "label": "TMDB ID"}, {"key": "reason", "label": "处理结果"}
+      ]}
+    ],
+    "sections": [
+      {"id": "charts", "title": "榜单", "setting_keys": ["sources", "recent_days", "tmdb_api_key", "bgm_access_token", "use_proxy"]},
+      {"id": "filters", "title": "筛选", "setting_keys": ["limit_per_source", "min_year", "max_year", "min_vote", "allow_unrated", "exclude_keywords", "group_overrides", "blocked_titles", "blocked_tmdb_ids"]},
+      {"id": "subscription", "title": "订阅", "setting_keys": ["target_id", "emby_server_id", "skip_in_emby", "dry_run", "notify_on_create"], "action_ids": ["run", "preview"]},
+      {"id": "result", "title": "同步结果", "view_ids": ["metrics", "records"], "action_ids": ["clear"]}
+    ]
+  }
+}

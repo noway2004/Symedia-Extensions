@@ -1,0 +1,874 @@
+const ENDPOINT_ID = "moviepilot";
+const CURSOR_KEY = "mp_sync_cursor_v3";
+const MAX_KV_BYTES = 54 * 1024;
+const MAX_RECORDS = 160;
+const PAUSE_SIGNAL = Symbol("pause");
+
+let httpCalls = 0;
+
+function asInt(val, fallback) {
+    const n = parseInt(val, 10);
+    return Number.isFinite(n) ? n : fallback;
+}
+
+function asStr(val) {
+    return val === null || val === undefined ? "" : String(val).trim();
+}
+
+function normalizeMediaType(rawType) {
+    const t = asStr(rawType).toLowerCase();
+    if (t === "电影" || t === "movie") return "movie";
+    if (t === "电视剧" || t === "tv" || t === "series") return "tv";
+    return "";
+}
+
+function jsonByteLen(obj) {
+    const s = JSON.stringify(obj);
+    let bytes = 0;
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c < 0x80) bytes += 1;
+        else if (c < 0x800) bytes += 2;
+        else if (c >= 0xd800 && c <= 0xdbff) {
+            bytes += 4;
+            i += 1;
+        } else {
+            bytes += 3;
+        }
+    }
+    return bytes;
+}
+
+function checkBudget(minCalls, needHttp) {
+    const b = symedia.runtime.budget();
+    if (b.calls_remaining < (minCalls || 14) || b.remaining_ms < 5000) {
+        throw PAUSE_SIGNAL;
+    }
+    if (needHttp && httpCalls >= 24) {
+        throw PAUSE_SIGNAL;
+    }
+    return b;
+}
+
+function ensureTokenConfigured() {
+    const secrets = symedia.secrets.list() || [];
+    const ok = secrets.some(s => s && s.ref === "mp_api_token" && s.configured);
+    if (!ok) {
+        throw new Error("请先在「MoviePilot API Token」配置并保存 API Token");
+    }
+}
+
+function fetchMpSubscribes(settings) {
+    ensureTokenConfigured();
+    const b = checkBudget(16, true);
+    const timeoutMs = Math.min(20000, Math.max(5000, b.remaining_ms - 3000));
+    httpCalls += 1;
+    const res = symedia.http.request({
+        endpoint: ENDPOINT_ID,
+        path: "/api/v1/subscribe/list",
+        method: "GET",
+        headers: { Accept: "application/json" },
+        response_type: "json",
+        proxy: settings.use_proxy ? "host" : "direct",
+        credential_ref: "mp_api_token",
+        timeout_ms: timeoutMs
+    });
+    if (res.status < 200 || res.status >= 300) {
+        throw new Error(`MoviePilot 列表接口返回 HTTP ${res.status}`);
+    }
+    if (!Array.isArray(res.body)) {
+        throw new Error("MoviePilot 返回数据格式异常（非订阅列表数组）");
+    }
+    return res.body;
+}
+
+function createMpSubscribe(settings, item) {
+    ensureTokenConfigured();
+    const b = checkBudget(14, true);
+    const timeoutMs = Math.min(15000, Math.max(4000, b.remaining_ms - 3000));
+    const type = item.t === "m" ? "movie" : "tv";
+    const payload = {
+        name: item.n,
+        type: type === "movie" ? "电影" : "电视剧",
+        tmdbid: item.id
+    };
+    if (item.y > 0) payload.year = String(item.y);
+    if (type === "tv") {
+        payload.season = Math.max(1, asInt(item.s, 1));
+        if (item.te >= 1 && item.te <= 2000) payload.total_episode = item.te;
+        if (item.se > 1) payload.start_episode = item.se;
+    }
+    httpCalls += 1;
+    const res = symedia.http.request({
+        endpoint: ENDPOINT_ID,
+        path: "/api/v1/subscribe/",
+        method: "POST",
+        headers: { Accept: "application/json" },
+        json: payload,
+        response_type: "json",
+        proxy: settings.use_proxy ? "host" : "direct",
+        credential_ref: "mp_api_token",
+        timeout_ms: timeoutMs
+    });
+    if (res.status < 200 || res.status >= 300) {
+        throw new Error(`MP 新增订阅返回 HTTP ${res.status}`);
+    }
+    return res.body || { success: true };
+}
+
+function callSubListPage(page, pageSize, mode) {
+    if (mode === "page_count") return symedia.subscriptions.list({ page, count: pageSize });
+    if (mode === "limit_offset") return symedia.subscriptions.list({ limit: pageSize, offset: (page - 1) * pageSize });
+    return symedia.subscriptions.list();
+}
+
+function listAllSymediaSubscribes() {
+    const out = [];
+    const seenIds = new Set();
+    const pageSize = 50;
+    let mode = "page_count";
+    for (let page = 1; page <= 20; page++) {
+        checkBudget(14, false);
+        let res;
+        if (page === 1) {
+            const modes = ["page_count", "limit_offset", "bare"];
+            let lastErr = null;
+            for (let m = 0; m < modes.length; m++) {
+                try {
+                    res = callSubListPage(1, pageSize, modes[m]);
+                    mode = modes[m];
+                    lastErr = null;
+                    break;
+                } catch (err) {
+                    lastErr = err;
+                    if (!(err && err.name === "SymediaError" && err.code === "INVALID_ARGUMENT")) throw err;
+                }
+            }
+            if (lastErr) throw lastErr;
+        } else {
+            res = callSubListPage(page, pageSize, mode);
+        }
+        const batch = Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []);
+        if (!batch.length) break;
+        let added = 0;
+        for (let i = 0; i < batch.length; i++) {
+            const sub = batch[i] || {};
+            const sid = asStr(sub.id || sub.subscription_id);
+            if (sid && seenIds.has(sid)) continue;
+            if (sid) seenIds.add(sid);
+            out.push(sub);
+            added += 1;
+        }
+        if (mode === "bare" || added === 0 || batch.length < pageSize) break;
+        if (res && res.has_more === false) break;
+    }
+    return out;
+}
+
+function parseBlockedSets(settings) {
+    const titles = new Set();
+    for (const t of (settings.blocked_titles || [])) {
+        const s = asStr(t).toLowerCase();
+        if (s) titles.add(s);
+    }
+    const tmdbIds = new Set();
+    for (const id of (settings.blocked_tmdb_ids || [])) {
+        const n = asInt(id, 0);
+        if (n > 0) tmdbIds.add(n);
+    }
+    return { titles, tmdbIds };
+}
+
+function pushRecord(records, rec) {
+    if (records.length < MAX_RECORDS) {
+        records.push(rec);
+    }
+}
+
+function normalizeSymediaItem(sub) {
+    const type = normalizeMediaType(sub.type || sub.media_type);
+    const tmdbId = asInt(sub.tmdb_id !== undefined ? sub.tmdb_id : sub.tmdbid, 0);
+    const season = type === "tv" ? Math.max(1, asInt(sub.season, 1)) : 1;
+    const totalEp = type === "tv"
+        ? Math.max(0, asInt(sub.total_episode_count !== undefined ? sub.total_episode_count : sub.total_episode, 0))
+        : 1;
+    const startEp = type === "tv" ? Math.max(1, asInt(sub.start_episode, 1)) : 1;
+    return {
+        id: asStr(sub.id || sub.subscription_id),
+        type,
+        tmdbId,
+        season,
+        title: asStr(sub.title || sub.name) || `TMDB#${tmdbId}`,
+        year: asInt(sub.year, 0),
+        totalEp,
+        startEp,
+        paused: Boolean(sub.paused)
+    };
+}
+
+function buildWorkQueue(mpRaw, symRaw, settings, stats, records) {
+    const direction = asStr(settings.sync_direction || "both");
+    const doMpToSym = direction === "both" || direction === "mp_to_symedia";
+    const doSymToMp = direction === "both" || direction === "symedia_to_mp";
+
+    const allowTypes = new Set(Array.isArray(settings.media_types) && settings.media_types.length
+        ? settings.media_types
+        : ["movie", "tv"]);
+    const allowStates = new Set(Array.isArray(settings.mp_states) && settings.mp_states.length
+        ? settings.mp_states.map(s => asStr(s).toUpperCase())
+        : ["R", "N"]);
+    const skipZeroLackTv = settings.skip_zero_lack_tv !== false;
+    const onlyBestMovies = Boolean(settings.only_best_version_movies);
+    const syncTotalEpisodes = settings.sync_total_episodes !== false;
+    const pushPausedSym = Boolean(settings.push_paused_symedia);
+    const minYear = Math.max(0, asInt(settings.min_year, 0));
+    const blocked = parseBlockedSets(settings);
+
+    const symMap = new Map();
+    const symNormList = [];
+    for (let i = 0; i < symRaw.length; i++) {
+        const s = normalizeSymediaItem(symRaw[i]);
+        if (!s.type || s.tmdbId <= 0) continue;
+        symNormList.push(s);
+        const key = `${s.type}:${s.tmdbId}:${s.season}`;
+        if (!symMap.has(key)) symMap.set(key, s);
+    }
+
+    const mpAllKeys = new Set();
+    const tasks = [];
+    const seenMp = new Set();
+
+    for (let i = 0; i < mpRaw.length; i++) {
+        const item = mpRaw[i] || {};
+        const type = normalizeMediaType(item.type);
+        const tmdbId = asInt(item.tmdbid, 0);
+        const season = type === "tv" ? Math.max(1, asInt(item.season, 1)) : 1;
+        if (type && tmdbId > 0) {
+            mpAllKeys.add(`${type}:${tmdbId}:${season}`);
+        }
+        if (!doMpToSym) continue;
+
+        const title = asStr(item.name) || `#${item.id || i}`;
+        const state = asStr(item.state || "R").toUpperCase();
+        const yearNum = asInt(item.year, 0);
+        const totalEp = type === "tv" ? Math.max(0, asInt(item.total_episode, 0)) : 1;
+        const startEp = type === "tv" ? Math.max(1, asInt(item.start_episode, 1)) : 1;
+        const lackEp = item.lack_episode === null || item.lack_episode === undefined
+            ? -1
+            : asInt(item.lack_episode, -1);
+        const bestVersion = Boolean(item.best_version);
+
+        if (!type || !allowTypes.has(type) || !allowStates.has(state)) {
+            stats.filtered += 1;
+            continue;
+        }
+        if (minYear > 0 && yearNum > 0 && yearNum < minYear) {
+            stats.filtered += 1;
+            continue;
+        }
+        if (blocked.titles.has(title.toLowerCase()) || (tmdbId > 0 && blocked.tmdbIds.has(tmdbId))) {
+            stats.filtered += 1;
+            continue;
+        }
+        if (tmdbId <= 0) {
+            stats.unrecognized += 1;
+            pushRecord(records, {
+                direction: "MP→SM",
+                type_label: type === "movie" ? "电影" : "剧集",
+                title,
+                year: yearNum || "",
+                season: type === "tv" ? `S${season}` : "-",
+                ep_info: bestVersion ? "洗版" : "普通",
+                tmdb_id: "",
+                reason: "MP 缺少 TMDB ID，跳过"
+            });
+            continue;
+        }
+
+        const key = `${type}:${tmdbId}:${season}`;
+        if (seenMp.has(key)) continue;
+        seenMp.add(key);
+
+        const existingSym = symMap.get(key);
+        if (existingSym) {
+            if (syncTotalEpisodes && type === "tv" && totalEp >= 1 && totalEp <= 2000 && totalEp > existingSym.totalEp && existingSym.id && !existingSym.paused) {
+                tasks.push({
+                    op: "u",
+                    sid: existingSym.id,
+                    t: "t",
+                    id: tmdbId,
+                    s: season,
+                    n: title.slice(0, 64),
+                    y: yearNum,
+                    te: totalEp,
+                    ote: existingSym.totalEp,
+                    se: startEp,
+                    le: lackEp,
+                    bv: bestVersion ? 1 : 0
+                });
+            } else {
+                stats.already_synced += 1;
+            }
+            continue;
+        }
+
+        if (type === "tv" && skipZeroLackTv && lackEp === 0) {
+            stats.filtered += 1;
+            continue;
+        }
+        if (type === "movie" && onlyBestMovies && !bestVersion) {
+            stats.filtered += 1;
+            continue;
+        }
+
+        tasks.push({
+            op: "ms",
+            t: type === "movie" ? "m" : "t",
+            id: tmdbId,
+            s: season,
+            n: title.slice(0, 64),
+            y: yearNum,
+            te: totalEp,
+            se: startEp,
+            le: lackEp,
+            bv: bestVersion ? 1 : 0
+        });
+    }
+
+    tasks.reverse();
+
+    if (doSymToMp) {
+        const seenSym = new Set();
+        for (let i = 0; i < symNormList.length; i++) {
+            const s = symNormList[i];
+            if (!allowTypes.has(s.type)) continue;
+            if (s.paused && !pushPausedSym) {
+                stats.filtered += 1;
+                continue;
+            }
+            if (minYear > 0 && s.year > 0 && s.year < minYear) {
+                stats.filtered += 1;
+                continue;
+            }
+            if (blocked.titles.has(s.title.toLowerCase()) || blocked.tmdbIds.has(s.tmdbId)) {
+                stats.filtered += 1;
+                continue;
+            }
+            const key = `${s.type}:${s.tmdbId}:${s.season}`;
+            if (seenSym.has(key)) continue;
+            seenSym.add(key);
+
+            if (mpAllKeys.has(key)) {
+                stats.already_synced += 1;
+                continue;
+            }
+            tasks.push({
+                op: "sm",
+                t: s.type === "movie" ? "m" : "t",
+                id: s.tmdbId,
+                s: s.season,
+                n: s.title.slice(0, 64),
+                y: s.year,
+                te: s.totalEp,
+                se: s.startEp,
+                le: -1,
+                bv: 0
+            });
+        }
+    }
+
+    return tasks;
+}
+
+function inspectEmby(serverId, type, tmdbId, season, totalEp, startEp) {
+    const query = { server_id: serverId, type, tmdb_id: tmdbId };
+    if (type === "movie") {
+        checkBudget(12, false);
+        const res = symedia.emby.exists(query);
+        return { complete: Boolean(res && res.exists), firstMissing: 1, existingCount: res && res.exists ? 1 : 0 };
+    }
+    checkBudget(12, false);
+    const seriesList = symedia.emby.find(query) || [];
+    if (!seriesList.length) {
+        return { complete: false, firstMissing: startEp, existingCount: 0 };
+    }
+    const existing = new Set();
+    for (let i = 0; i < seriesList.length; i++) {
+        checkBudget(10, false);
+        const eps = symedia.emby.episodes({ server_id: serverId, item_id: seriesList[i].id, season }) || [];
+        for (let j = 0; j < eps.length; j++) {
+            const ep = eps[j];
+            if (ep && ep.season === season && ep.episode > 0) {
+                existing.add(ep.episode);
+            }
+        }
+    }
+    if (existing.size === 0) {
+        return { complete: false, firstMissing: startEp, existingCount: 0 };
+    }
+    if (totalEp > 0) {
+        let firstMissing = 0;
+        for (let e = startEp; e <= totalEp; e++) {
+            if (!existing.has(e)) {
+                firstMissing = e;
+                break;
+            }
+        }
+        if (firstMissing === 0) {
+            return { complete: true, firstMissing: totalEp + 1, existingCount: existing.size };
+        }
+        return { complete: false, firstMissing, existingCount: existing.size };
+    }
+    let nextEp = startEp;
+    while (existing.has(nextEp)) {
+        nextEp += 1;
+    }
+    return { complete: false, firstMissing: nextEp, existingCount: existing.size };
+}
+
+function formatEpInfo(task, resolvedStartEp) {
+    if (task.op === "u") {
+        return `总集数 ${task.ote}→${task.te}`;
+    }
+    const wash = task.op === "sm" ? "MP默认" : (task.bv ? "洗版" : "普通");
+    if (task.t === "m") return wash;
+    const parts = [];
+    if (task.te > 0) parts.push(`共${task.te}集`);
+    if (task.le >= 0) parts.push(`缺${task.le}`);
+    if (resolvedStartEp > 1) parts.push(`从E${resolvedStartEp}`);
+    parts.push(wash);
+    return parts.join(" · ");
+}
+
+function saveCursorSafe(state) {
+    const payload = {
+        index: state.index,
+        tasks: state.tasks,
+        stats: state.stats,
+        created_sm: state.created_sm.slice(0, 60),
+        created_mp: state.created_mp.slice(0, 60),
+        updated_ep: state.updated_ep.slice(0, 40),
+        records: state.records.slice(0, 80),
+        dry_run: state.dry_run,
+        mp_total: state.mp_total,
+        sym_total: state.sym_total
+    };
+    while (jsonByteLen(payload) > MAX_KV_BYTES && payload.records.length > 0) {
+        payload.records.pop();
+    }
+    while (jsonByteLen(payload) > MAX_KV_BYTES && payload.tasks.length > payload.index + 1) {
+        payload.tasks.pop();
+    }
+    symedia.kv.set({ key: CURSOR_KEY, value: payload, ttl_seconds: 3600 });
+}
+
+function sendSyncNotify(createdSm, createdMp, updatedEp) {
+    const total = createdSm.length + createdMp.length + updatedEp.length;
+    if (total === 0) return;
+    try {
+        const lines = [];
+        for (let i = 0; i < Math.min(12, createdSm.length); i++) {
+            const c = createdSm[i];
+            const tag = c.type === "movie" ? "电影" : `剧集 S${c.season}`;
+            const extra = c.start_ep > 1 ? ` (从E${c.start_ep}起)` : "";
+            lines.push(`· [MP→SM·${tag}] ${c.title}${extra}`);
+        }
+        if (createdSm.length > 12) lines.push(`  …MP→SM 共新增 ${createdSm.length} 部`);
+        for (let i = 0; i < Math.min(12, createdMp.length); i++) {
+            const c = createdMp[i];
+            const tag = c.type === "movie" ? "电影" : `剧集 S${c.season}`;
+            lines.push(`· [SM→MP·${tag}] ${c.title}`);
+        }
+        if (createdMp.length > 12) lines.push(`  …SM→MP 共新增 ${createdMp.length} 部`);
+        for (let i = 0; i < Math.min(8, updatedEp.length); i++) {
+            const u = updatedEp[i];
+            lines.push(`· [总集数纠偏] ${u.title} S${u.season}: ${u.from}→${u.to}`);
+        }
+        const dedupeSrc = JSON.stringify({
+            sm: createdSm.map(x => `${x.type}:${x.tmdb_id}:${x.season}`).sort(),
+            mp: createdMp.map(x => `${x.type}:${x.tmdb_id}:${x.season}`).sort(),
+            ep: updatedEp.map(x => `${x.tmdb_id}:${x.season}:${x.to}`).sort()
+        });
+        symedia.notify.send({
+            title: `MP↔Symedia 同步完成（SM+${createdSm.length} / MP+${createdMp.length} / 集数更新${updatedEp.length}）`,
+            text: lines.join("\n"),
+            dedupe_key: symedia.util.sha256(dedupeSrc)
+        });
+    } catch (err) {
+        if (err && err.name === "SymediaError") {
+            symedia.log.warn(`同步已完成，通知发送失败（${err.code}）`);
+            return;
+        }
+        throw err;
+    }
+}
+
+function buildMetrics(state, scanned, extraNote) {
+    const s = state.stats || {};
+    const metrics = [
+        { label: "MP / SM 现有", value: `${state.mp_total} / ${state.sym_total}` },
+        { label: "本次待处理", value: `${scanned} / ${(state.tasks || []).length}` },
+        { label: "MP→SM 新增", value: s.created_sm || 0 },
+        { label: "SM→MP 新增", value: s.created_mp || 0 },
+        { label: "总集数纠偏", value: s.updated_ep || 0 },
+        { label: "预览命中", value: s.dry_run || 0 },
+        { label: "两侧已同步", value: s.already_synced || 0 },
+        { label: "Emby 已入库", value: s.emby_exists || 0 },
+        { label: "已过滤 / 缺ID", value: `${s.filtered || 0} / ${s.unrecognized || 0}` },
+        { label: "失败", value: s.failed || 0 }
+    ];
+    if (extraNote) {
+        metrics.push({ label: "说明", value: extraNote });
+    }
+    return metrics;
+}
+
+function main(ctx) {
+    httpCalls = 0;
+    const input = (ctx && ctx.input) || {};
+    const trigger = (ctx && ctx.trigger) || "manual";
+
+    if (input.action === "clear_state") {
+        symedia.kv.delete(CURSOR_KEY);
+        symedia.log.info("已清空 MoviePilot 同步断点缓存");
+        return {
+            metrics: [{ label: "状态", value: "已重置" }],
+            records: []
+        };
+    }
+
+    const settings = symedia.settings.get() || {};
+    const checkpoint = ctx && ctx.checkpoint;
+    const isContinuation = Boolean(checkpoint) || trigger === "continuation";
+
+    const dryRun = input.dry_run === true || Boolean(settings.dry_run);
+    const targetId = asStr(settings.target_id);
+    const embyServerId = asStr(settings.emby_server_id);
+    const skipInEmby = settings.skip_in_emby !== false;
+    const continueFromEmby = settings.continue_from_emby !== false;
+    const maxCreate = Math.max(0, asInt(settings.max_create_per_run, 30));
+
+    let state = null;
+    let hadSavedCursor = false;
+    if (isContinuation) {
+        state = symedia.kv.get(CURSOR_KEY);
+        hadSavedCursor = Boolean(state);
+    }
+
+    if (!state) {
+        const mpRaw = fetchMpSubscribes(settings);
+        const symRaw = listAllSymediaSubscribes();
+        const stats = {
+            created_sm: 0,
+            created_mp: 0,
+            updated_ep: 0,
+            dry_run: 0,
+            already_synced: 0,
+            emby_exists: 0,
+            filtered: 0,
+            unrecognized: 0,
+            failed: 0
+        };
+        const records = [];
+        const tasks = buildWorkQueue(mpRaw, symRaw, settings, stats, records);
+        state = {
+            index: 0,
+            tasks,
+            stats,
+            created_sm: [],
+            created_mp: [],
+            updated_ep: [],
+            records,
+            dry_run: dryRun,
+            mp_total: mpRaw.length,
+            sym_total: symRaw.length
+        };
+    }
+
+    const effectiveDryRun = state.dry_run;
+    const tasks = state.tasks || [];
+    const stats = state.stats || {};
+    const createdSm = state.created_sm || [];
+    const createdMp = state.created_mp || [];
+    const updatedEp = state.updated_ep || [];
+    const records = state.records || [];
+    let index = asInt(state.index, 0);
+    let paused = null;
+    let hitLimitNote = "";
+
+    for (; index < tasks.length; index++) {
+        const task = tasks[index];
+        const type = task.t === "m" ? "movie" : "tv";
+        const season = type === "tv" ? Math.max(1, asInt(task.s, 1)) : 1;
+        const typeLabel = type === "movie" ? "电影" : "剧集";
+        const dirLabel = task.op === "sm" ? "SM→MP" : (task.op === "u" ? "集数纠偏" : "MP→SM");
+
+        try {
+            if (task.op === "u") {
+                if (effectiveDryRun) {
+                    stats.dry_run += 1;
+                    pushRecord(records, {
+                        direction: dirLabel,
+                        type_label: typeLabel,
+                        title: task.n,
+                        year: task.y || "",
+                        season: `S${season}`,
+                        ep_info: formatEpInfo(task, 1),
+                        tmdb_id: task.id,
+                        reason: `预览：Symedia 总集数可由 ${task.ote} 补大到 ${task.te}`
+                    });
+                    continue;
+                }
+                checkBudget(12, false);
+                symedia.subscriptions.update({
+                    id: task.sid,
+                    total_episode_count: task.te
+                });
+                stats.updated_ep += 1;
+                updatedEp.push({ tmdb_id: task.id, season, title: task.n, from: task.ote, to: task.te });
+                pushRecord(records, {
+                    direction: dirLabel,
+                    type_label: typeLabel,
+                    title: task.n,
+                    year: task.y || "",
+                    season: `S${season}`,
+                    ep_info: formatEpInfo(task, 1),
+                    tmdb_id: task.id,
+                    reason: `已补大 Symedia 总集数 (${task.ote}→${task.te})`
+                });
+                continue;
+            }
+
+            if (task.op === "ms") {
+                let resolvedStartEp = type === "tv" ? Math.max(1, asInt(task.se, 1)) : 1;
+                let embyNote = "";
+
+                if (embyServerId && (skipInEmby || (type === "tv" && continueFromEmby))) {
+                    const embyInfo = inspectEmby(embyServerId, type, task.id, season, task.te, resolvedStartEp);
+                    if (skipInEmby && embyInfo.complete) {
+                        stats.emby_exists += 1;
+                        pushRecord(records, {
+                            direction: dirLabel,
+                            type_label: typeLabel,
+                            title: task.n,
+                            year: task.y || "",
+                            season: type === "tv" ? `S${season}` : "-",
+                            ep_info: formatEpInfo(task, resolvedStartEp),
+                            tmdb_id: task.id,
+                            reason: "Emby 已完整入库，跳过"
+                        });
+                        continue;
+                    }
+                    if (type === "tv" && continueFromEmby && embyInfo.firstMissing > resolvedStartEp) {
+                        resolvedStartEp = embyInfo.firstMissing;
+                        embyNote = `（Emby 已有 ${embyInfo.existingCount} 集，从 E${resolvedStartEp} 续订）`;
+                    }
+                }
+
+                if (effectiveDryRun || !targetId) {
+                    stats.dry_run += 1;
+                    pushRecord(records, {
+                        direction: dirLabel,
+                        type_label: typeLabel,
+                        title: task.n,
+                        year: task.y || "",
+                        season: type === "tv" ? `S${season}` : "-",
+                        ep_info: formatEpInfo(task, resolvedStartEp),
+                        tmdb_id: task.id,
+                        reason: (effectiveDryRun ? "预览命中，待创建到 Symedia" : "未选择订阅目标") + embyNote
+                    });
+                    continue;
+                }
+
+                if (maxCreate > 0 && createdSm.length >= maxCreate) {
+                    hitLimitNote = `MP→SM 已达单次上限 (${maxCreate})`;
+                    continue;
+                }
+
+                checkBudget(12, false);
+                const createReq = {
+                    type,
+                    tmdb_id: task.id,
+                    season,
+                    target_id: targetId,
+                    idempotency_key: `mp:${type}:${task.id}:s${season}`
+                };
+                if (type === "tv") {
+                    if (resolvedStartEp > 1) createReq.start_episode = resolvedStartEp;
+                    if (task.te >= 1 && task.te <= 2000) createReq.total_episode_count = task.te;
+                }
+                const receipt = symedia.subscriptions.create(createReq);
+                if (receipt && receipt.created) {
+                    stats.created_sm += 1;
+                    createdSm.push({ type, tmdb_id: task.id, season, title: task.n, start_ep: resolvedStartEp });
+                    pushRecord(records, {
+                        direction: dirLabel,
+                        type_label: typeLabel,
+                        title: task.n,
+                        year: task.y || "",
+                        season: type === "tv" ? `S${season}` : "-",
+                        ep_info: formatEpInfo(task, resolvedStartEp),
+                        tmdb_id: task.id,
+                        reason: `已同步到 Symedia${embyNote}`
+                    });
+                } else {
+                    stats.already_synced += 1;
+                }
+                continue;
+            }
+
+            if (task.op === "sm") {
+                if (embyServerId && skipInEmby) {
+                    const embyInfo = inspectEmby(embyServerId, type, task.id, season, task.te, Math.max(1, asInt(task.se, 1)));
+                    if (embyInfo.complete) {
+                        stats.emby_exists += 1;
+                        pushRecord(records, {
+                            direction: dirLabel,
+                            type_label: typeLabel,
+                            title: task.n,
+                            year: task.y || "",
+                            season: type === "tv" ? `S${season}` : "-",
+                            ep_info: formatEpInfo(task, task.se),
+                            tmdb_id: task.id,
+                            reason: "Emby 已完整入库，跳过反向建单"
+                        });
+                        continue;
+                    }
+                }
+
+                if (effectiveDryRun) {
+                    stats.dry_run += 1;
+                    pushRecord(records, {
+                        direction: dirLabel,
+                        type_label: typeLabel,
+                        title: task.n,
+                        year: task.y || "",
+                        season: type === "tv" ? `S${season}` : "-",
+                        ep_info: formatEpInfo(task, task.se),
+                        tmdb_id: task.id,
+                        reason: "预览命中，待反向同步到 MP"
+                    });
+                    continue;
+                }
+
+                if (maxCreate > 0 && createdMp.length >= maxCreate) {
+                    hitLimitNote = hitLimitNote ? `${hitLimitNote}；SM→MP 已达上限 (${maxCreate})` : `SM→MP 已达单次上限 (${maxCreate})`;
+                    continue;
+                }
+
+                const mpRes = createMpSubscribe(settings, task);
+                if (mpRes && mpRes.success === false) {
+                    stats.failed += 1;
+                    pushRecord(records, {
+                        direction: dirLabel,
+                        type_label: typeLabel,
+                        title: task.n,
+                        year: task.y || "",
+                        season: type === "tv" ? `S${season}` : "-",
+                        ep_info: formatEpInfo(task, task.se),
+                        tmdb_id: task.id,
+                        reason: `MP 拒绝: ${asStr(mpRes.message) || "未知错误"}`
+                    });
+                } else {
+                    stats.created_mp += 1;
+                    createdMp.push({ type, tmdb_id: task.id, season, title: task.n });
+                    pushRecord(records, {
+                        direction: dirLabel,
+                        type_label: typeLabel,
+                        title: task.n,
+                        year: task.y || "",
+                        season: type === "tv" ? `S${season}` : "-",
+                        ep_info: formatEpInfo(task, task.se),
+                        tmdb_id: task.id,
+                        reason: "已反向同步到 MP（沿用 MP 默认洗版规则）"
+                    });
+                }
+            }
+        } catch (err) {
+            if (err === PAUSE_SIGNAL) {
+                paused = PAUSE_SIGNAL;
+                break;
+            }
+            if (err && err.name === "SymediaError") {
+                if (task.op === "u" && (err.code === "FORBIDDEN" || err.code === "PERMISSION_DENIED" || err.code === "NOT_FOUND")) {
+                    pushRecord(records, {
+                        direction: dirLabel,
+                        type_label: typeLabel,
+                        title: task.n,
+                        year: task.y || "",
+                        season: `S${season}`,
+                        ep_info: formatEpInfo(task, 1),
+                        tmdb_id: task.id,
+                        reason: `跳过集数更新（非本扩展创建的订阅: ${err.code}）`
+                    });
+                    continue;
+                }
+                stats.failed += 1;
+                pushRecord(records, {
+                    direction: dirLabel,
+                    type_label: typeLabel,
+                    title: task.n,
+                    year: task.y || "",
+                    season: type === "tv" ? `S${season}` : "-",
+                    ep_info: formatEpInfo(task, 1),
+                    tmdb_id: task.id,
+                    reason: `失败: ${err.code || err.message}`
+                });
+                continue;
+            }
+            throw err;
+        }
+    }
+
+    const progress = {
+        processed: index,
+        total: tasks.length,
+        succeeded: (stats.created_sm || 0) + (stats.created_mp || 0) + (stats.updated_ep || 0),
+        failed: stats.failed || 0
+    };
+
+    if (paused === PAUSE_SIGNAL && index < tasks.length) {
+        state.index = index;
+        state.stats = stats;
+        state.created_sm = createdSm;
+        state.created_mp = createdMp;
+        state.updated_ep = updatedEp;
+        state.records = records;
+        saveCursorSafe(state);
+        const cpRes = symedia.runtime.checkpoint({
+            cursor: String(index),
+            progress,
+            state: { task: (checkpoint && checkpoint.state && checkpoint.state.task) || (ctx && ctx.task_id) || "mp-sync" },
+            continue: true
+        });
+        return {
+            ...cpRes,
+            metrics: buildMetrics(state, index, "分片续跑中…"),
+            records
+        };
+    }
+
+    if (hadSavedCursor) {
+        symedia.kv.delete(CURSOR_KEY);
+    }
+    if (isContinuation) {
+        symedia.runtime.checkpoint({
+            cursor: "done",
+            progress,
+            continue: false
+        });
+    }
+    if (!effectiveDryRun && settings.notify_on_create !== false) {
+        sendSyncNotify(createdSm, createdMp, updatedEp);
+    }
+
+    const note = effectiveDryRun ? "预览模式（未写入）" : hitLimitNote;
+    symedia.log.info(
+        `MP↔Symedia 同步完成：MP ${state.mp_total} / SM ${state.sym_total}，MP→SM +${stats.created_sm || 0}，SM→MP +${stats.created_mp || 0}，集数纠偏 ${stats.updated_ep || 0}，失败 ${stats.failed || 0}`
+    );
+
+    return {
+        metrics: buildMetrics(state, index, note),
+        records
+    };
+}

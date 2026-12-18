@@ -1,0 +1,359 @@
+{
+  "id": "org.symedia.mp-subscribe-sync",
+  "name": "MoviePilot 订阅同步",
+  "description": "MoviePilot 与 Symedia 双向订阅互通（电影+剧集，只增不删），通过自建服务端点通用适配任意公网/内网 MoviePilot 实例，支持 Emby 查重、缺集续订与总集数纠偏。",
+  "version": "2.0.1",
+  "sdk_version": "2",
+  "settings_schema_version": 1,
+  "required_features": [
+    "http.credential_proxy",
+    "runtime.budget",
+    "runtime.checkpoint",
+    "jobs.runtime"
+  ],
+  "permissions": [
+    "settings.get",
+    "log.info",
+    "log.warn",
+    "http.request",
+    "http.proxy",
+    "subscriptions.read",
+    "subscriptions.create",
+    "subscriptions.update",
+    "emby.read",
+    "kv.read",
+    "kv.write",
+    "notify.send"
+  ],
+  "http": {
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "endpoints": [
+      {
+        "id": "moviepilot",
+        "label": "MoviePilot 服务",
+        "purpose": "读取 MoviePilot 订阅列表，并在双向同步时向 MoviePilot 创建新订阅（支持公网 HTTPS 自定义端口或内网直连）",
+        "methods": [
+          "GET",
+          "POST"
+        ]
+      }
+    ]
+  },
+  "credentials": [
+    {
+      "ref": "mp_api_token",
+      "placement": "query",
+      "name": "token",
+      "endpoint": "moviepilot",
+      "methods": [
+        "GET",
+        "POST"
+      ]
+    }
+  ],
+  "schedule": {
+    "cron": "0 * * * *",
+    "timezone": "Asia/Shanghai"
+  },
+  "ui": {
+    "schema_version": 2,
+    "title": "MoviePilot 订阅同步",
+    "settings": [
+      {
+        "key": "mp_api_token",
+        "type": "secret",
+        "label": "MoviePilot API Token"
+      },
+      {
+        "key": "use_proxy",
+        "type": "boolean",
+        "label": "访问 MoviePilot 使用宿主代理（内网直连请保持关闭）",
+        "default": false
+      },
+      {
+        "key": "sync_direction",
+        "type": "select",
+        "label": "同步方向（只增不删）",
+        "default": "both",
+        "options": [
+          {
+            "label": "双向互通（MP ↔ Symedia）",
+            "value": "both"
+          },
+          {
+            "label": "仅 MP → Symedia",
+            "value": "mp_to_symedia"
+          },
+          {
+            "label": "仅 Symedia → MP",
+            "value": "symedia_to_mp"
+          }
+        ]
+      },
+      {
+        "key": "media_types",
+        "type": "multi_select",
+        "label": "同步类型",
+        "default": [
+          "movie",
+          "tv"
+        ],
+        "options": [
+          {
+            "label": "电影",
+            "value": "movie"
+          },
+          {
+            "label": "电视剧",
+            "value": "tv"
+          }
+        ]
+      },
+      {
+        "key": "mp_states",
+        "type": "multi_select",
+        "label": "MP → Symedia 同步的状态",
+        "default": [
+          "R",
+          "N"
+        ],
+        "options": [
+          {
+            "label": "订阅中 (R)",
+            "value": "R"
+          },
+          {
+            "label": "新建 (N)",
+            "value": "N"
+          },
+          {
+            "label": "待定 (P)",
+            "value": "P"
+          },
+          {
+            "label": "暂停 (S)",
+            "value": "S"
+          }
+        ]
+      },
+      {
+        "key": "skip_zero_lack_tv",
+        "type": "boolean",
+        "label": "MP → Symedia 跳过缺集为 0 的剧集（已齐仅待洗版）",
+        "default": true
+      },
+      {
+        "key": "only_best_version_movies",
+        "type": "boolean",
+        "label": "MP → Symedia 电影仅同步已开洗版（防普通电影被截胡）",
+        "default": false
+      },
+      {
+        "key": "sync_total_episodes",
+        "type": "boolean",
+        "label": "MP 总集数更大时自动补大 Symedia 总集数",
+        "default": true
+      },
+      {
+        "key": "push_paused_symedia",
+        "type": "boolean",
+        "label": "Symedia → MP 时也同步已暂停的订阅",
+        "default": false
+      },
+      {
+        "key": "min_year",
+        "type": "number",
+        "label": "最早年份（0=不限）",
+        "default": 0,
+        "min": 0,
+        "step": 1
+      },
+      {
+        "key": "max_create_per_run",
+        "type": "number",
+        "label": "单次每方向最多新增订阅数（0=不限）",
+        "default": 30,
+        "min": 0,
+        "max": 500,
+        "step": 1
+      },
+      {
+        "key": "blocked_titles",
+        "type": "tags",
+        "label": "屏蔽片名"
+      },
+      {
+        "key": "blocked_tmdb_ids",
+        "type": "tags",
+        "label": "屏蔽 TMDB ID"
+      },
+      {
+        "key": "target_id",
+        "type": "resource_picker",
+        "resource_kind": "subscription_target",
+        "label": "订阅目标"
+      },
+      {
+        "key": "emby_server_id",
+        "type": "resource_picker",
+        "resource_kind": "emby_server",
+        "label": "Emby 服务器"
+      },
+      {
+        "key": "skip_in_emby",
+        "type": "boolean",
+        "label": "跳过 Emby 已有电影和完整剧季",
+        "default": true
+      },
+      {
+        "key": "continue_from_emby",
+        "type": "boolean",
+        "label": "Emby 部分已入库剧集自动从首个缺集续订",
+        "default": true
+      },
+      {
+        "key": "dry_run",
+        "type": "boolean",
+        "label": "仅预览（不实际创建/修改）",
+        "default": false
+      },
+      {
+        "key": "notify_on_create",
+        "type": "boolean",
+        "label": "新增或更新订阅时发送通知",
+        "default": true
+      }
+    ],
+    "actions": [
+      {
+        "id": "run",
+        "label": "立即同步",
+        "action": "run",
+        "variant": "primary"
+      },
+      {
+        "id": "preview",
+        "label": "预览同步",
+        "action": "run",
+        "input": {
+          "dry_run": true
+        }
+      },
+      {
+        "id": "clear",
+        "label": "重置断点缓存",
+        "action": "run",
+        "variant": "danger",
+        "confirm_text": "清空当前断点续跑缓存？",
+        "input": {
+          "action": "clear_state"
+        }
+      }
+    ],
+    "views": [
+      {
+        "id": "metrics",
+        "type": "stats",
+        "title": "同步统计",
+        "source": "metrics"
+      },
+      {
+        "id": "records",
+        "type": "table",
+        "title": "处理记录",
+        "source": "records",
+        "fields": [
+          {
+            "key": "direction",
+            "label": "方向"
+          },
+          {
+            "key": "type_label",
+            "label": "类型"
+          },
+          {
+            "key": "title",
+            "label": "片名"
+          },
+          {
+            "key": "year",
+            "label": "年份"
+          },
+          {
+            "key": "season",
+            "label": "季"
+          },
+          {
+            "key": "ep_info",
+            "label": "集数 / 洗版"
+          },
+          {
+            "key": "tmdb_id",
+            "label": "TMDB ID"
+          },
+          {
+            "key": "reason",
+            "label": "处理结果"
+          }
+        ]
+      }
+    ],
+    "sections": [
+      {
+        "id": "connection",
+        "title": "连接与方向（服务地址在「权限审批 → 自建服务端点」绑定，定时周期在治理面板「定时调度」自定义）",
+        "setting_keys": [
+          "mp_api_token",
+          "use_proxy",
+          "sync_direction"
+        ]
+      },
+      {
+        "id": "filters",
+        "title": "同步范围与过滤",
+        "setting_keys": [
+          "media_types",
+          "mp_states",
+          "skip_zero_lack_tv",
+          "only_best_version_movies",
+          "sync_total_episodes",
+          "push_paused_symedia",
+          "min_year",
+          "max_create_per_run",
+          "blocked_titles",
+          "blocked_tmdb_ids"
+        ]
+      },
+      {
+        "id": "subscription",
+        "title": "订阅与查重",
+        "setting_keys": [
+          "target_id",
+          "emby_server_id",
+          "skip_in_emby",
+          "continue_from_emby",
+          "dry_run",
+          "notify_on_create"
+        ],
+        "action_ids": [
+          "run",
+          "preview"
+        ]
+      },
+      {
+        "id": "result",
+        "title": "同步结果",
+        "view_ids": [
+          "metrics",
+          "records"
+        ],
+        "action_ids": [
+          "clear"
+        ]
+      }
+    ]
+  }
+}
