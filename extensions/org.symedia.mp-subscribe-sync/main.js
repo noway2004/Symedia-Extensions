@@ -186,6 +186,65 @@ function pushRecord(records, rec) {
     }
 }
 
+function parsePositiveIntList(raw, maxEp) {
+    let arr = [];
+    if (Array.isArray(raw)) {
+        arr = raw;
+    } else if (typeof raw === "string" && raw.trim()) {
+        try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) arr = parsed;
+        } catch (err) {
+            arr = raw.split(",");
+        }
+    }
+    const set = new Set();
+    const upper = maxEp > 0 ? maxEp : 2000;
+    for (let i = 0; i < arr.length; i++) {
+        const n = asInt(arr[i], 0);
+        if (n >= 1 && n <= upper) set.add(n);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+}
+
+function compressRanges(sortedNums) {
+    if (!sortedNums || !sortedNums.length) return [];
+    const ranges = [];
+    let start = sortedNums[0];
+    let prev = sortedNums[0];
+    for (let i = 1; i < sortedNums.length; i++) {
+        const cur = sortedNums[i];
+        if (cur === prev + 1) {
+            prev = cur;
+        } else {
+            ranges.push(start === prev ? start : [start, prev]);
+            start = cur;
+            prev = cur;
+        }
+    }
+    ranges.push(start === prev ? start : [start, prev]);
+    return ranges;
+}
+
+function expandRanges(ranges) {
+    const out = [];
+    if (!Array.isArray(ranges)) return out;
+    for (let i = 0; i < ranges.length; i++) {
+        const item = ranges[i];
+        if (Array.isArray(item) && item.length === 2) {
+            const a = asInt(item[0], 0);
+            const b = asInt(item[1], 0);
+            if (a >= 1 && b >= a && b - a <= 2000) {
+                for (let n = a; n <= b; n++) out.push(n);
+            }
+        } else {
+            const n = asInt(item, 0);
+            if (n >= 1 && n <= 2000) out.push(n);
+        }
+    }
+    return out;
+}
+
 function normalizeSymediaItem(sub) {
     const type = normalizeMediaType(sub.type || sub.media_type);
     const tmdbId = asInt(sub.tmdb_id !== undefined ? sub.tmdb_id : sub.tmdbid, 0);
@@ -194,6 +253,9 @@ function normalizeSymediaItem(sub) {
         ? Math.max(0, asInt(sub.total_episode_count !== undefined ? sub.total_episode_count : sub.total_episode, 0))
         : 1;
     const startEp = type === "tv" ? Math.max(1, asInt(sub.start_episode, 1)) : 1;
+    const transferred = type === "tv"
+        ? parsePositiveIntList(sub.transfered_episodes, Math.max(totalEp, 2000))
+        : [];
     return {
         id: asStr(sub.id || sub.subscription_id),
         type,
@@ -203,6 +265,7 @@ function normalizeSymediaItem(sub) {
         year: asInt(sub.year, 0),
         totalEp,
         startEp,
+        transferred,
         paused: Boolean(sub.paused)
     };
 }
@@ -230,6 +293,7 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp) {
     const skipZeroLackTv = settings.skip_zero_lack_tv !== false;
     const onlyBestMovies = Boolean(settings.only_best_version_movies);
     const syncTotalEpisodes = settings.sync_total_episodes !== false;
+    const syncEpisodeProgress = settings.sync_episode_progress !== false;
     const pushPausedSym = Boolean(settings.push_paused_symedia);
     const minYear = Math.max(0, asInt(settings.min_year, 0));
     const blocked = parseBlockedSets(settings);
@@ -301,24 +365,27 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp) {
 
         const existingSym = symMap.get(key);
         if (existingSym) {
-            if (syncTotalEpisodes && type === "tv" && totalEp >= 1 && totalEp <= 2000 && totalEp > existingSym.totalEp && existingSym.id && !existingSym.paused) {
-                tasks.push({
-                    op: "u",
-                    sid: existingSym.id,
-                    t: "t",
-                    id: tmdbId,
-                    s: season,
-                    n: title.slice(0, 64),
-                    y: yearNum,
-                    te: totalEp,
-                    ote: existingSym.totalEp,
-                    se: startEp,
-                    le: lackEp,
-                    bv: bestVersion ? 1 : 0
-                });
-            } else {
-                stats.already_synced += 1;
+            if (type === "tv" && existingSym.id && !existingSym.paused) {
+                const needTotal = syncTotalEpisodes && totalEp >= 1 && totalEp <= 2000 && totalEp > existingSym.totalEp;
+                if (needTotal) {
+                    tasks.push({
+                        op: "u",
+                        sid: existingSym.id,
+                        t: "t",
+                        id: tmdbId,
+                        s: season,
+                        n: title.slice(0, 64),
+                        y: yearNum,
+                        te: totalEp,
+                        ote: existingSym.totalEp,
+                        se: startEp,
+                        le: lackEp,
+                        bv: bestVersion ? 1 : 0
+                    });
+                    continue;
+                }
             }
+            stats.already_synced += 1;
             continue;
         }
 
@@ -331,7 +398,10 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp) {
             continue;
         }
 
-        tasks.push({
+        const mpEps = (type === "tv" && syncEpisodeProgress)
+            ? parsePositiveIntList(item.note, totalEp >= 1 ? totalEp : 2000)
+            : [];
+        const createTask = {
             op: "ms",
             t: type === "movie" ? "m" : "t",
             id: tmdbId,
@@ -342,7 +412,11 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp) {
             se: startEp,
             le: lackEp,
             bv: bestVersion ? 1 : 0
-        });
+        };
+        if (mpEps.length > 0) {
+            createTask.tr = compressRanges(mpEps);
+        }
+        tasks.push(createTask);
     }
 
     tasks.reverse();
@@ -497,7 +571,7 @@ function sendSyncNotify(createdSm, createdMp, updatedEp) {
         if (createdMp.length > 12) lines.push(`  …SM→MP 共新增 ${createdMp.length} 部`);
         for (let i = 0; i < Math.min(8, updatedEp.length); i++) {
             const u = updatedEp[i];
-            lines.push(`· [总集数纠偏] ${u.title} S${u.season}: ${u.from}→${u.to}`);
+            lines.push(`· [集数对齐] ${u.title} S${u.season}: ${u.desc || `${u.from}→${u.to}`}`);
         }
         const dedupeSrc = JSON.stringify({
             sm: createdSm.map(x => `${x.type}:${x.tmdb_id}:${x.season}`).sort(),
@@ -635,7 +709,7 @@ function main(ctx) {
                         season: `S${season}`,
                         ep_info: formatEpInfo(task, 1),
                         tmdb_id: task.id,
-                        reason: `预览：Symedia 总集数可由 ${task.ote} 补大到 ${task.te}`
+                        reason: `预览：总集数 ${task.ote}→${task.te}`
                     });
                     continue;
                 }
@@ -645,7 +719,8 @@ function main(ctx) {
                     total_episode_count: task.te
                 });
                 stats.updated_ep += 1;
-                updatedEp.push({ tmdb_id: task.id, season, title: task.n, from: task.ote, to: task.te });
+                const desc = `总集数 ${task.ote}→${task.te}`;
+                updatedEp.push({ tmdb_id: task.id, season, title: task.n, from: task.ote, to: task.te, desc });
                 pushRecord(records, {
                     direction: dirLabel,
                     type_label: typeLabel,
@@ -654,7 +729,7 @@ function main(ctx) {
                     season: `S${season}`,
                     ep_info: formatEpInfo(task, 1),
                     tmdb_id: task.id,
-                    reason: `已补大 Symedia 总集数 (${task.ote}→${task.te})`
+                    reason: `已对齐：${desc}`
                 });
                 continue;
             }
@@ -713,11 +788,23 @@ function main(ctx) {
                     target_id: targetId,
                     idempotency_key: `mp:${type}:${task.id}:s${season}`
                 };
+                const trEps = (type === "tv" && task.tr) ? expandRanges(task.tr) : [];
                 if (type === "tv") {
                     if (resolvedStartEp > 1) createReq.start_episode = resolvedStartEp;
                     if (task.te >= 1 && task.te <= 2000) createReq.total_episode_count = task.te;
+                    if (trEps.length > 0) createReq.transfered_episodes = trEps;
                 }
-                const receipt = symedia.subscriptions.create(createReq);
+                let receipt;
+                try {
+                    receipt = symedia.subscriptions.create(createReq);
+                } catch (createErr) {
+                    if (createErr && createErr.name === "SymediaError" && createErr.code === "INVALID_ARGUMENT" && createReq.transfered_episodes) {
+                        delete createReq.transfered_episodes;
+                        receipt = symedia.subscriptions.create(createReq);
+                    } else {
+                        throw createErr;
+                    }
+                }
                 if (receipt && receipt.created) {
                     stats.created_sm += 1;
                     createdSm.push({ type, tmdb_id: task.id, season, title: task.n, start_ep: resolvedStartEp });
@@ -831,7 +918,7 @@ function main(ctx) {
                 break;
             }
             if (err && err.name === "SymediaError") {
-                if (task.op === "u" && (err.code === "FORBIDDEN" || err.code === "PERMISSION_DENIED" || err.code === "NOT_FOUND")) {
+                if (task.op === "u" && (err.code === "FORBIDDEN" || err.code === "PERMISSION_DENIED" || err.code === "NOT_FOUND" || err.code === "INVALID_ARGUMENT")) {
                     pushRecord(records, {
                         direction: dirLabel,
                         type_label: typeLabel,
@@ -840,7 +927,7 @@ function main(ctx) {
                         season: `S${season}`,
                         ep_info: formatEpInfo(task, 1),
                         tmdb_id: task.id,
-                        reason: `跳过集数更新（非本扩展创建的订阅: ${err.code}）`
+                        reason: `跳过总集数更新（${err.code === "INVALID_ARGUMENT" ? "宿主参数校验拒绝" : "非本扩展创建的订阅"}: ${err.code}）`
                     });
                     continue;
                 }
