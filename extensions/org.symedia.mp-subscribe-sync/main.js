@@ -1,11 +1,15 @@
 const ENDPOINT_ID = "moviepilot";
 const CURSOR_KEY = "mp_sync_cursor_v3";
 const PUSHED_MP_KEY = "mp_pushed_keys_v1";
+const LAST_RESULT_KEY = "mp_last_result_v1";
 const MAX_KV_BYTES = 54 * 1024;
 const MAX_RECORDS = 160;
 const PAUSE_SIGNAL = Symbol("pause");
 
 let httpCalls = 0;
+let cachedBudget = null;
+let budgetDeadline = 0;
+let localCallsSinceBudget = 0;
 
 function asInt(val, fallback) {
     const n = parseInt(val, 10);
@@ -40,15 +44,45 @@ function jsonByteLen(obj) {
     return bytes;
 }
 
-function checkBudget(minCalls, needHttp) {
-    const b = symedia.runtime.budget();
-    if (b.calls_remaining < (minCalls || 14) || b.remaining_ms < 5000) {
-        throw PAUSE_SIGNAL;
-    }
+function checkBudget(minCalls, needHttp, force) {
+    const need = minCalls || 14;
     if (needHttp && httpCalls >= 24) {
         throw PAUSE_SIGNAL;
     }
-    return b;
+    const now = Date.now();
+    if (cachedBudget && budgetDeadline - now < 5000) {
+        throw PAUSE_SIGNAL;
+    }
+    localCallsSinceBudget += 1;
+    const estRem = cachedBudget ? cachedBudget.calls_remaining - localCallsSinceBudget : 0;
+    if (force || !cachedBudget || localCallsSinceBudget >= 8 || estRem <= need + 8 || budgetDeadline - now < 12000) {
+        const b = symedia.runtime.budget();
+        cachedBudget = b;
+        budgetDeadline = Date.now() + b.remaining_ms;
+        localCallsSinceBudget = 0;
+        if (b.calls_remaining < need || b.remaining_ms < 5000) {
+            throw PAUSE_SIGNAL;
+        }
+        return b;
+    }
+    if (estRem < need) {
+        throw PAUSE_SIGNAL;
+    }
+    return cachedBudget;
+}
+
+function saveLastResultSafe(metrics, records) {
+    try {
+        const ts = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ");
+        const fullMetrics = [{ label: "上次完成", value: ts }, ...(metrics || [])];
+        let recs = Array.isArray(records) ? records.slice(0, MAX_RECORDS) : [];
+        let payload = { metrics: fullMetrics, records: recs };
+        while (recs.length > 0 && jsonByteLen(payload) > MAX_KV_BYTES) {
+            recs = recs.slice(0, Math.floor(recs.length * 0.75));
+            payload = { metrics: fullMetrics, records: recs };
+        }
+        symedia.kv.set({ key: LAST_RESULT_KEY, value: payload });
+    } catch (_e) {}
 }
 
 function ensureTokenConfigured() {
@@ -617,9 +651,24 @@ function main(ctx) {
     const input = (ctx && ctx.input) || {};
     const trigger = (ctx && ctx.trigger) || "manual";
 
+    if (input.action === "view_history") {
+        const saved = symedia.kv.get(LAST_RESULT_KEY);
+        if (saved && typeof saved === "object") {
+            return {
+                metrics: Array.isArray(saved.metrics) ? saved.metrics : [],
+                records: Array.isArray(saved.records) ? saved.records : []
+            };
+        }
+        return {
+            metrics: [{ label: "状态", value: "暂无同步历史" }],
+            records: []
+        };
+    }
+
     if (input.action === "clear_state") {
         symedia.kv.delete(CURSOR_KEY);
         symedia.kv.delete(PUSHED_MP_KEY);
+        symedia.kv.delete(LAST_RESULT_KEY);
         symedia.log.info("已清空 MoviePilot 同步断点缓存与反向推送去重记录");
         return {
             metrics: [{ label: "状态", value: "已重置" }],
@@ -995,12 +1044,16 @@ function main(ctx) {
     }
 
     const note = effectiveDryRun ? "预览模式（未写入）" : hitLimitNote;
+    const finalMetrics = buildMetrics(state, index, note);
+    if (!effectiveDryRun) {
+        saveLastResultSafe(finalMetrics, records);
+    }
     symedia.log.info(
         `MP↔Symedia 同步完成：MP ${state.mp_total} / SM ${state.sym_total}，MP→SM +${stats.created_sm || 0}，SM→MP +${stats.created_mp || 0}，集数纠偏 ${stats.updated_ep || 0}，失败 ${stats.failed || 0}`
     );
 
     return {
-        metrics: buildMetrics(state, index, note),
+        metrics: finalMetrics,
         records
     };
 }

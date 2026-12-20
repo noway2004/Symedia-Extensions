@@ -2,7 +2,7 @@
   "id": "org.symedia.mp-subscribe-sync",
   "name": "MoviePilot 订阅同步",
   "description": "MoviePilot 与 Symedia 双向订阅互通（电影+剧集，只增不删），通过自建服务端点通用适配任意公网/内网 MoviePilot 实例，支持 Emby 查重、缺集续订、新建同步已入库集数与总集数自动纠偏。",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": [
@@ -249,6 +249,14 @@
         }
       },
       {
+        "id": "history",
+        "label": "查看上次结果",
+        "action": "run",
+        "input": {
+          "action": "view_history"
+        }
+      },
+      {
         "id": "clear",
         "label": "重置断点缓存",
         "action": "run",
@@ -358,6 +366,7 @@
           "records"
         ],
         "action_ids": [
+          "history",
           "clear"
         ]
       }
