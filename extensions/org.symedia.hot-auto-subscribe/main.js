@@ -519,7 +519,14 @@ function formatCST(iso) {
     if (!iso) return "";
     const ts = Date.parse(iso);
     if (!Number.isFinite(ts)) return "";
-    return new Date(ts + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ");
+    return new Date(ts + 8 * 3600000).toISOString().slice(5, 16).replace("T", " ");
+}
+
+function buildResultView(metrics, rawRecords) {
+    const list = Array.isArray(rawRecords) ? rawRecords : [];
+    const highlights = list.filter(r => r && (r.status === "subscribed" || r.status === "dry_run" || r.status === "failed")).slice(0, 30);
+    const recent = list.slice(0, 50);
+    return {metrics, highlights: bounded(highlights), records: bounded(recent)};
 }
 
 function viewHistory() {
@@ -529,7 +536,7 @@ function viewHistory() {
         const metrics = last.finished_at
             ? [{label: "上次完成", value: formatCST(last.finished_at)}, ...last.metrics]
             : last.metrics;
-        return {metrics, records: bounded(history)};
+        return buildResultView(metrics, history);
     }
     const counts = {};
     for (const r of history) {
@@ -540,7 +547,7 @@ function viewHistory() {
         if (status === "duplicate") continue;
         metrics.push({label, value: counts[status] || 0});
     }
-    return {metrics, records: bounded(history)};
+    return buildResultView(metrics, history);
 }
 
 function notify(created) {
@@ -672,7 +679,7 @@ function sync(ctx, client, settings, list) {
     }
     symedia.log.info(`热播自动订阅扫描 ${progress.processed} 条，新增 ${progress.succeeded} 部，失败 ${progress.failed} 条`);
     const displayRecords = !settings.dry_run && !manual ? (savedHistory || symedia.kv.get("hot_history") || records) : records;
-    return {metrics, records: bounded(displayRecords)};
+    return buildResultView(metrics, displayRecords);
 }
 
 function main(ctx) {
@@ -681,7 +688,7 @@ function main(ctx) {
     if (input.action === "clear_history") {
         symedia.kv.delete("hot_history");
         symedia.kv.delete("hot_last_metrics");
-        return {records: []};
+        return {highlights: [], records: []};
     }
     const list = symedia.kv.get("blocklist") || [];
     if (input.action === "block_add" || input.action === "block_remove") return updateBlocks(list, input);

@@ -2,7 +2,7 @@
   "id": "org.symedia.hot-auto-subscribe",
   "name": "热播自动订阅",
   "description": "每天 08:30 从六个平台的热播榜筛选电影和剧集，按季检查 Emby 库存并订阅缺少的内容。",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": ["http.credential_proxy", "media.resolve", "runtime.budget", "runtime.checkpoint", "jobs.runtime"],
@@ -103,7 +103,11 @@
     ],
     "views": [
       {"id": "metrics", "type": "stats", "title": "同步统计", "source": "metrics"},
-      {"id": "records", "type": "table", "title": "处理记录", "source": "records", "fields": [
+      {"id": "highlights", "type": "table", "title": "重点记录（新增 / 待订阅 / 失败）", "empty_text": "暂无新增、待订阅或失败记录", "source": "highlights", "fields": [
+        {"key": "source", "label": "榜单"}, {"key": "title", "label": "片名"}, {"key": "year", "label": "年份"},
+        {"key": "season", "label": "季"}, {"key": "vote", "label": "评分"}, {"key": "tmdb_id", "label": "TMDB ID"}, {"key": "reason", "label": "处理结果"}
+      ]},
+      {"id": "records", "type": "table", "title": "最近处理明细（最多 50 条）", "source": "records", "fields": [
         {"key": "source", "label": "榜单"}, {"key": "title", "label": "片名"}, {"key": "year", "label": "年份"},
         {"key": "season", "label": "季"}, {"key": "vote", "label": "评分"}, {"key": "tmdb_id", "label": "TMDB ID"}, {"key": "reason", "label": "处理结果"}
       ]}
@@ -112,7 +116,8 @@
       {"id": "charts", "title": "榜单", "setting_keys": ["sources", "recent_days", "tmdb_api_key", "bgm_access_token", "use_proxy"]},
       {"id": "filters", "title": "筛选", "setting_keys": ["limit_per_source", "min_year", "max_year", "min_vote", "allow_unrated", "exclude_keywords", "group_overrides", "blocked_titles", "blocked_tmdb_ids"]},
       {"id": "subscription", "title": "订阅", "setting_keys": ["target_id", "emby_server_id", "skip_in_emby", "dry_run", "notify_on_create"], "action_ids": ["run", "preview"]},
-      {"id": "result", "title": "同步结果", "view_ids": ["metrics", "records"], "action_ids": ["history", "clear"]}
+      {"id": "result", "title": "同步结果", "view_ids": ["metrics", "highlights"], "action_ids": ["history", "clear"]},
+      {"id": "all_records", "title": "全部处理明细（点击展开）", "collapsible": true, "default_collapsed": true, "view_ids": ["records"]}
     ]
   }
 }
