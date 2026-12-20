@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-20T05:36:47Z",
+  "generated_at": "2026-12-20T05:42:15Z",
   "entries": [
     {
       "id": "org.symedia.hot-auto-subscribe",
@@ -14,13 +14,13 @@
     },
     {
       "id": "org.symedia.mp-subscribe-sync",
-      "version": "2.1.2",
+      "version": "2.1.3",
       "sdk_version": "2",
       "name": "MoviePilot 订阅同步",
       "description": "MoviePilot 与 Symedia 双向订阅互通（电影+剧集，只增不删），通过自建服务端点通用适配任意公网/内网 MoviePilot 实例，支持 Emby 查重、缺集续订、新建同步已入库集数与总集数自动纠偏。",
-      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.mp-subscribe-sync-2.1.2.smpkg",
-      "size": 11953,
-      "sha256": "04af60671290376b89f609471dd1754daf57453cb820b419883040250755d701",
+      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.mp-subscribe-sync-2.1.3.smpkg",
+      "size": 12246,
+      "sha256": "1c99f5645ef138246e4885c7067213e1e1f85c02420ae048d6cf05e5cfcdfc7f",
       "homepage": "https://github.com/noway2004/Symedia-Extensions/tree/main/extensions/org.symedia.mp-subscribe-sync"
     }
   ]
