@@ -65,18 +65,39 @@ function rulesFor(settings, group) {
 }
 
 // 宿主的 budget 只报告 HTTP 字节数，32 次请求上限需在当前 Worker 内单独计数。
+// 同时在本地缓存 budget 状态并按需校准，避免每次循环都写一次 runtime.budget 审计记录导致 SQLite 锁竞争。
 let httpCalls = 0;
+let cachedBudget = null;
+let budgetDeadline = 0;
+let localCallsSinceBudget = 0;
 const pause = Symbol("pause");
-function budget(minCalls = 16) {
-    const b = symedia.runtime.budget();
-    if (httpCalls >= 24 || b.calls_remaining < minCalls || b.remaining_ms < 5000 || b.http_bytes_limit - b.http_bytes_used < 768 * 1024) throw pause;
-    return b;
+function noteSdkCall(count = 1) {
+    localCallsSinceBudget += count;
+}
+function budget(minCalls = 16, force = false) {
+    const now = Date.now();
+    if (httpCalls >= 24) throw pause;
+    if (cachedBudget && budgetDeadline - now < 5000) throw pause;
+    const estRemaining = cachedBudget ? cachedBudget.calls_remaining - localCallsSinceBudget : 0;
+    const needRefresh = force || !cachedBudget || localCallsSinceBudget >= 10 || estRemaining <= minCalls + 10 || budgetDeadline - now < 12000;
+    if (needRefresh) {
+        const b = symedia.runtime.budget();
+        cachedBudget = b;
+        budgetDeadline = Date.now() + b.remaining_ms;
+        localCallsSinceBudget = 0;
+        if (httpCalls >= 24 || b.calls_remaining < minCalls || b.remaining_ms < 5000 || b.http_bytes_limit - b.http_bytes_used < 768 * 1024) throw pause;
+        return b;
+    }
+    if (estRemaining < minCalls || cachedBudget.http_bytes_limit - cachedBudget.http_bytes_used < 768 * 1024) throw pause;
+    return cachedBudget;
 }
 
 function makeClient(settings) {
     const proxy = settings.use_proxy ? "host" : "direct";
     const credentials = new Set(symedia.secrets.list().filter(s => s.configured).map(s => s.ref));
-    const deadline = Date.now() + symedia.runtime.budget().remaining_ms;
+    noteSdkCall(1);
+    const b0 = budget(16, true);
+    const deadline = Date.now() + b0.remaining_ms;
     function request(url, query, headers, ref, json) {
         const timeout_ms = Math.min(ref ? 14000 : 12000, deadline - Date.now() - 2000);
         if (timeout_ms < 3000) throw pause;
@@ -85,6 +106,7 @@ function makeClient(settings) {
         if (credentials.has(ref)) options.credential_ref = ref;
         else if (ref === "tmdb_api_key") query.api_key = "db55323b8d3e4154498498a75642b381";
         httpCalls++;
+        noteSdkCall(1);
         const {status, body} = symedia.http.request(options);
         if (status < 200 || status >= 300) throw Error(`HTTP ${status}`);
         return body;
@@ -237,12 +259,14 @@ function resolve(item) {
     if (year || clean !== title) queries.push([clean, 0, true]);
     if (alt) queries.push([cleanTitle(alt), year, false]);
     for (const [query, qYear, strictTitle] of queries) {
+        noteSdkCall(1);
         const raw = symedia.tmdb.search({query, type, year: qYear});
         const matches = raw.filter(m => (!qYear || m.year === qYear) && (!strictTitle || m.title.trim().toLowerCase() === query.trim().toLowerCase()));
         if (matches.length === 1) return matches[0].tmdb_id;
     }
     if (douban_id) {
         try {
+            noteSdkCall(1);
             return symedia.media.resolve({source: "douban", id: douban_id, type}).tmdb_id;
         } catch (err) {
             if (err.code !== "NOT_FOUND") throw err;
@@ -285,6 +309,7 @@ function details(client, item, tmdb_id, minYear) {
     }
     let fallback = false;
     if (!info) {
+        noteSdkCall(1);
         info = symedia.tmdb.detail({id: tmdb_id, type});
         fallback = true;
     }
@@ -359,10 +384,15 @@ function lookupDoubanEpisodes(title, season, effYear, doubanId) {
 
 function inLibrary(server_id, {type, tmdb_id, season, total_eps}) {
     const query = {server_id, type, tmdb_id};
-    if (type === "movie") return symedia.emby.exists(query).exists;
+    if (type === "movie") {
+        noteSdkCall(1);
+        return symedia.emby.exists(query).exists;
+    }
     const episodes = new Set();
+    noteSdkCall(1);
     for (const series of symedia.emby.find(query)) {
         budget();
+        noteSdkCall(1);
         for (const ep of symedia.emby.episodes({server_id, item_id: series.id, season})) {
             if (ep.season === season && ep.episode > 0) episodes.add(ep.episode);
         }
@@ -443,6 +473,7 @@ function subscribe(client, settings, list, rules, item, record, seen, remaining)
         return ["emby_exists", "Emby 已入库"];
     }
     const key = {type, tmdb_id, season};
+    noteSdkCall(1);
     if (symedia.subscriptions.exists(key).exists) return ["sub_exists", "已订阅"];
     if (settings.dry_run || !settings.target_id) return ["dry_run", settings.dry_run ? "预览命中" : "待选择订阅目标"];
     if (!remaining) throw quota;
@@ -459,7 +490,11 @@ function subscribe(client, settings, list, rules, item, record, seen, remaining)
             }
         }
     }
+    noteSdkCall(1);
     const receipt = symedia.subscriptions.create(createReq);
+    if (cachedBudget && receipt.created && cachedBudget.subscription_creates_remaining > 0) {
+        cachedBudget.subscription_creates_remaining--;
+    }
     return receipt.created ? ["subscribed", `已新增订阅 #${receipt.id}${epNote}`] : ["sub_exists", "已订阅"];
 }
 
@@ -467,15 +502,45 @@ const labels = {subscribed: "新增订阅", dry_run: "待订阅", emby_exists: "
     filtered: "已过滤", unrecognized: "未识别", failed: "失败", duplicate: "重复"};
 
 function saveHistory(records) {
-    if (!records.length) return;
+    if (!records.length) return null;
+    noteSdkCall(2);
     const history = symedia.kv.get("hot_history") || [];
     const order = Object.keys(labels);
     const recent = new Map();
     for (const record of records.slice().sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status))) {
         if (record.status !== "duplicate" && !recent.has(record.uid)) recent.set(record.uid, record);
     }
-    const merged = [...recent.values(), ...history.filter(r => !recent.has(r.uid))];
-    symedia.kv.set({key: "hot_history", value: bounded(merged.slice(0, 600))});
+    const merged = bounded([...recent.values(), ...history.filter(r => !recent.has(r.uid))].slice(0, 600));
+    symedia.kv.set({key: "hot_history", value: merged});
+    return merged;
+}
+
+function formatCST(iso) {
+    if (!iso) return "";
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return "";
+    return new Date(ts + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ");
+}
+
+function viewHistory() {
+    const history = symedia.kv.get("hot_history") || [];
+    const last = symedia.kv.get("hot_last_metrics");
+    if (last && Array.isArray(last.metrics) && last.metrics.length) {
+        const metrics = last.finished_at
+            ? [{label: "上次完成", value: formatCST(last.finished_at)}, ...last.metrics]
+            : last.metrics;
+        return {metrics, records: bounded(history)};
+    }
+    const counts = {};
+    for (const r of history) {
+        counts[r.status] = (counts[r.status] || 0) + 1;
+    }
+    const metrics = [{label: "累计历史", value: history.length}];
+    for (const [status, label] of Object.entries(labels)) {
+        if (status === "duplicate") continue;
+        metrics.push({label, value: counts[status] || 0});
+    }
+    return {metrics, records: bounded(history)};
 }
 
 function notify(created) {
@@ -581,7 +646,7 @@ function sync(ctx, client, settings, list) {
         itemIndex = 0;
         rows = undefined;
     }
-    saveHistory(records);
+    const savedHistory = saveHistory(records);
     if (paused) {
         const cursor = keys[index];
         const value = {signature, source_key: cursor, item_index: itemIndex, rows, seen: [...seen]};
@@ -602,14 +667,20 @@ function sync(ctx, client, settings, list) {
         metrics.push({label, value: status === "failed" ? progress.failed : stats[status] || 0});
     }
     if (paused === quota) metrics.push({label: "订阅配额已用完", value: manual ? "请稍后重试" : "待下次同步"});
+    if (!settings.dry_run && !manual) {
+        symedia.kv.set({key: "hot_last_metrics", value: {finished_at: new Date().toISOString(), metrics}});
+    }
     symedia.log.info(`热播自动订阅扫描 ${progress.processed} 条，新增 ${progress.succeeded} 部，失败 ${progress.failed} 条`);
-    return {metrics, records: bounded(records)};
+    const displayRecords = !settings.dry_run && !manual ? (savedHistory || symedia.kv.get("hot_history") || records) : records;
+    return {metrics, records: bounded(displayRecords)};
 }
 
 function main(ctx) {
     const input = ctx.input;
+    if (input.action === "view_history") return viewHistory();
     if (input.action === "clear_history") {
         symedia.kv.delete("hot_history");
+        symedia.kv.delete("hot_last_metrics");
         return {records: []};
     }
     const list = symedia.kv.get("blocklist") || [];

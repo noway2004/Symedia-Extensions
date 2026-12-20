@@ -2,7 +2,7 @@
   "id": "org.symedia.hot-auto-subscribe",
   "name": "热播自动订阅",
   "description": "每天 08:30 从六个平台的热播榜筛选电影和剧集，按季检查 Emby 库存并订阅缺少的内容。",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": ["http.credential_proxy", "media.resolve", "runtime.budget", "runtime.checkpoint", "jobs.runtime"],
@@ -98,6 +98,7 @@
     "actions": [
       {"id": "run", "label": "同步榜单", "action": "run", "variant": "primary"},
       {"id": "preview", "label": "预览订阅", "action": "run", "input": {"dry_run": true}},
+      {"id": "history", "label": "查看历史", "action": "run", "input": {"action": "view_history"}},
       {"id": "clear", "label": "清空历史", "action": "run", "variant": "danger", "confirm_text": "清空全部热播订阅历史？", "input": {"action": "clear_history"}}
     ],
     "views": [
@@ -111,7 +112,7 @@
       {"id": "charts", "title": "榜单", "setting_keys": ["sources", "recent_days", "tmdb_api_key", "bgm_access_token", "use_proxy"]},
       {"id": "filters", "title": "筛选", "setting_keys": ["limit_per_source", "min_year", "max_year", "min_vote", "allow_unrated", "exclude_keywords", "group_overrides", "blocked_titles", "blocked_tmdb_ids"]},
       {"id": "subscription", "title": "订阅", "setting_keys": ["target_id", "emby_server_id", "skip_in_emby", "dry_run", "notify_on_create"], "action_ids": ["run", "preview"]},
-      {"id": "result", "title": "同步结果", "view_ids": ["metrics", "records"], "action_ids": ["clear"]}
+      {"id": "result", "title": "同步结果", "view_ids": ["metrics", "records"], "action_ids": ["history", "clear"]}
     ]
   }
 }
