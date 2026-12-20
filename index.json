@@ -1,15 +1,15 @@
 {
-  "generated_at": "2026-12-20T05:18:52Z",
+  "generated_at": "2026-12-20T05:36:47Z",
   "entries": [
     {
       "id": "org.symedia.hot-auto-subscribe",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "sdk_version": "2",
       "name": "热播自动订阅",
       "description": "每天 08:30 从六个平台的热播榜筛选电影和剧集，按季检查 Emby 库存并订阅缺少的内容。",
-      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.hot-auto-subscribe-1.0.2.smpkg",
-      "size": 13015,
-      "sha256": "00062fe0fea8e2b68d90554795f1018d67e7b5c36bc92d6db8cf030451b0c06d",
+      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.hot-auto-subscribe-1.0.3.smpkg",
+      "size": 13271,
+      "sha256": "83aad70d79e1c48df318f751c7ae08380f660ee28541f70c4268864d3995f62d",
       "homepage": "https://github.com/noway2004/Symedia-Extensions/tree/main/extensions/org.symedia.hot-auto-subscribe"
     },
     {
