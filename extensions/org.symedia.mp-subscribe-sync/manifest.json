@@ -2,7 +2,7 @@
   "id": "org.symedia.mp-subscribe-sync",
   "name": "MoviePilot 订阅同步",
   "description": "MoviePilot 与 Symedia 双向订阅互通（电影+剧集，只增不删），通过自建服务端点通用适配任意公网/内网 MoviePilot 实例，支持 Emby 查重、缺集续订、新建同步已入库集数与总集数自动纠偏。",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": [
@@ -275,9 +275,50 @@
         "source": "metrics"
       },
       {
+        "id": "highlights",
+        "type": "table",
+        "title": "重点记录（新增 / 纠偏 / 预览 / 失败）",
+        "empty_text": "暂无新增、纠偏或失败记录",
+        "source": "highlights",
+        "fields": [
+          {
+            "key": "direction",
+            "label": "方向"
+          },
+          {
+            "key": "type_label",
+            "label": "类型"
+          },
+          {
+            "key": "title",
+            "label": "片名"
+          },
+          {
+            "key": "year",
+            "label": "年份"
+          },
+          {
+            "key": "season",
+            "label": "季"
+          },
+          {
+            "key": "ep_info",
+            "label": "集数 / 洗版"
+          },
+          {
+            "key": "tmdb_id",
+            "label": "TMDB ID"
+          },
+          {
+            "key": "reason",
+            "label": "处理结果"
+          }
+        ]
+      },
+      {
         "id": "records",
         "type": "table",
-        "title": "处理记录",
+        "title": "最近处理明细（最多 50 条）",
         "source": "records",
         "fields": [
           {
@@ -363,11 +404,20 @@
         "title": "同步结果",
         "view_ids": [
           "metrics",
-          "records"
+          "highlights"
         ],
         "action_ids": [
           "history",
           "clear"
+        ]
+      },
+      {
+        "id": "all_records",
+        "title": "全部处理明细（点击展开）",
+        "collapsible": true,
+        "default_collapsed": true,
+        "view_ids": [
+          "records"
         ]
       }
     ]

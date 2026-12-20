@@ -71,9 +71,22 @@ function checkBudget(minCalls, needHttp, force) {
     return cachedBudget;
 }
 
+function buildMpResultView(metrics, records) {
+    const list = Array.isArray(records) ? records : [];
+    const highlights = list.filter(r => {
+        const rs = asStr(r && r.reason);
+        return rs.indexOf("已同步") !== -1 || rs.indexOf("已反向同步") !== -1 || rs.indexOf("已对齐") !== -1 || rs.indexOf("预览") !== -1 || rs.indexOf("失败") !== -1 || rs.indexOf("拒绝") !== -1;
+    }).slice(0, 30);
+    return {
+        metrics: Array.isArray(metrics) ? metrics : [],
+        highlights,
+        records: list.slice(0, 50)
+    };
+}
+
 function saveLastResultSafe(metrics, records) {
     try {
-        const ts = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16).replace("T", " ");
+        const ts = new Date(Date.now() + 8 * 3600000).toISOString().slice(5, 16).replace("T", " ");
         const fullMetrics = [{ label: "上次完成", value: ts }, ...(metrics || [])];
         let recs = Array.isArray(records) ? records.slice(0, MAX_RECORDS) : [];
         let payload = { metrics: fullMetrics, records: recs };
@@ -654,13 +667,11 @@ function main(ctx) {
     if (input.action === "view_history") {
         const saved = symedia.kv.get(LAST_RESULT_KEY);
         if (saved && typeof saved === "object") {
-            return {
-                metrics: Array.isArray(saved.metrics) ? saved.metrics : [],
-                records: Array.isArray(saved.records) ? saved.records : []
-            };
+            return buildMpResultView(saved.metrics, saved.records);
         }
         return {
             metrics: [{ label: "状态", value: "暂无同步历史" }],
+            highlights: [],
             records: []
         };
     }
@@ -672,6 +683,7 @@ function main(ctx) {
         symedia.log.info("已清空 MoviePilot 同步断点缓存与反向推送去重记录");
         return {
             metrics: [{ label: "状态", value: "已重置" }],
+            highlights: [],
             records: []
         };
     }
@@ -1052,8 +1064,5 @@ function main(ctx) {
         `MP↔Symedia 同步完成：MP ${state.mp_total} / SM ${state.sym_total}，MP→SM +${stats.created_sm || 0}，SM→MP +${stats.created_mp || 0}，集数纠偏 ${stats.updated_ep || 0}，失败 ${stats.failed || 0}`
     );
 
-    return {
-        metrics: finalMetrics,
-        records
-    };
+    return buildMpResultView(finalMetrics, records);
 }
