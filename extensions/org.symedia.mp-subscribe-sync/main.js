@@ -1,5 +1,10 @@
 const ENDPOINT_ID = "moviepilot";
-const CURSOR_KEY = "mp_sync_cursor_v3";
+const EXTENSION_ID = "org.symedia.mp-subscribe-sync";
+const CURSOR_KEY = "mp_sync_cursor_v4";
+const OWNED_KEY = "mp_created_tv_v1";
+const UPDATE_GUARD = "mp_update_guard_v1";
+const SLICE_MS = 18000;
+const FINISH_MS = 10000;
 const PUSHED_MP_KEY = "mp_pushed_keys_v1";
 const LAST_RESULT_KEY = "mp_last_result_v1";
 const MAX_KV_BYTES = 54 * 1024;
@@ -32,7 +37,8 @@ function jsonByteLen(obj) {
     let bytes = 0;
     for (let i = 0; i < s.length; i++) {
         const c = s.charCodeAt(i);
-        if (c < 0x80) bytes += 1;
+        if (c === 38 || c === 60 || c === 62 || c === 0x2028 || c === 0x2029) bytes += 6;
+        else if (c < 0x80) bytes += 1;
         else if (c < 0x800) bytes += 2;
         else if (c >= 0xd800 && c <= 0xdbff) {
             bytes += 4;
@@ -46,11 +52,11 @@ function jsonByteLen(obj) {
 
 function checkBudget(minCalls, needHttp, force) {
     const need = minCalls || 14;
-    if (needHttp && httpCalls >= 24) {
+    if (needHttp && httpCalls >= 12) {
         throw PAUSE_SIGNAL;
     }
     const now = Date.now();
-    if (cachedBudget && budgetDeadline - now < 5000) {
+    if (cachedBudget && budgetDeadline - now < FINISH_MS + 4000) {
         throw PAUSE_SIGNAL;
     }
     localCallsSinceBudget += 1;
@@ -58,9 +64,9 @@ function checkBudget(minCalls, needHttp, force) {
     if (force || !cachedBudget || localCallsSinceBudget >= 8 || estRem <= need + 8 || budgetDeadline - now < 12000) {
         const b = symedia.runtime.budget();
         cachedBudget = b;
-        budgetDeadline = Date.now() + b.remaining_ms;
+        budgetDeadline = Math.min(budgetDeadline || Infinity, now + b.remaining_ms);
         localCallsSinceBudget = 0;
-        if (b.calls_remaining < need || b.remaining_ms < 5000) {
+        if (b.calls_remaining < need || budgetDeadline - Date.now() < FINISH_MS + 4000) {
             throw PAUSE_SIGNAL;
         }
         return b;
@@ -71,11 +77,17 @@ function checkBudget(minCalls, needHttp, force) {
     return cachedBudget;
 }
 
+function beforeSymediaWrite() {
+    checkBudget(16, false, true);
+    // The host's create/update operation does not accept an HTTP timeout.
+    if (budgetDeadline - Date.now() < 30000 + FINISH_MS) throw PAUSE_SIGNAL;
+}
+
 function buildMpResultView(metrics, records) {
     const list = Array.isArray(records) ? records : [];
     const highlights = list.filter(r => {
         const rs = asStr(r && r.reason);
-        return rs.indexOf("已同步") !== -1 || rs.indexOf("已反向同步") !== -1 || rs.indexOf("已对齐") !== -1 || rs.indexOf("预览") !== -1 || rs.indexOf("失败") !== -1 || rs.indexOf("拒绝") !== -1;
+        return /已同步|已反向同步|已对齐|预览|失败|拒绝|待核对/.test(rs);
     }).slice(0, 30);
     return {
         metrics: Array.isArray(metrics) ? metrics : [],
@@ -108,8 +120,8 @@ function ensureTokenConfigured() {
 
 function fetchMpSubscribes(settings) {
     ensureTokenConfigured();
-    const b = checkBudget(16, true);
-    const timeoutMs = Math.min(20000, Math.max(5000, b.remaining_ms - 3000));
+    checkBudget(16, true);
+    const timeoutMs = Math.min(20000, budgetDeadline - Date.now() - FINISH_MS);
     httpCalls += 1;
     const res = symedia.http.request({
         endpoint: ENDPOINT_ID,
@@ -132,8 +144,8 @@ function fetchMpSubscribes(settings) {
 
 function createMpSubscribe(settings, item) {
     ensureTokenConfigured();
-    const b = checkBudget(14, true);
-    const timeoutMs = Math.min(15000, Math.max(4000, b.remaining_ms - 3000));
+    checkBudget(14, true, true);
+    const timeoutMs = Math.min(15000, budgetDeadline - Date.now() - FINISH_MS);
     const type = item.t === "m" ? "movie" : "tv";
     const payload = {
         name: item.n,
@@ -313,7 +325,9 @@ function normalizeSymediaItem(sub) {
         totalEp,
         startEp,
         transferred,
-        paused: Boolean(sub.paused)
+        paused: Boolean(sub.paused),
+        owner: asStr(sub.extension_id),
+        unmanaged: Boolean(sub.adopted || sub.governance_paused || sub.can_update === false)
     };
 }
 
@@ -326,7 +340,22 @@ function savePushedMpSafe(pushedMap) {
     symedia.kv.set({ key: PUSHED_MP_KEY, value: pushedMap });
 }
 
-function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp) {
+function ownedKey(s, targetId) {
+    return JSON.stringify([s.id, s.tmdbId, s.season, targetId]);
+}
+
+// Reading a subscription or matching its title/TMDB ID does not grant write access.
+function mayCorrect(s, targetId, owned, blockedUpdates) {
+    if (!s || !s.id || s.unmanaged || s.paused || blockedUpdates.includes(s.id)) return false;
+    return s.owner ? s.owner === EXTENSION_ID : owned.includes(ownedKey(s, targetId));
+}
+
+function saveBoundedKeys(key, keys) {
+    while (keys.length && jsonByteLen(keys) > MAX_KV_BYTES) keys.shift();
+    symedia.kv.set({key, value: keys});
+}
+
+function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned = [], blockedUpdates = []) {
     const direction = asStr(settings.sync_direction || "both");
     const doMpToSym = direction === "both" || direction === "mp_to_symedia";
     const doSymToMp = direction === "both" || direction === "symedia_to_mp";
@@ -415,6 +444,18 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp) {
             if (type === "tv" && existingSym.id && !existingSym.paused) {
                 const needTotal = syncTotalEpisodes && totalEp >= 1 && totalEp <= 2000 && totalEp > existingSym.totalEp;
                 if (needTotal) {
+                    if (!mayCorrect(existingSym, asStr(settings.target_id), owned, blockedUpdates)) {
+                        stats.review = (stats.review || 0) + 1;
+                        pushRecord(records, {
+                            direction: "集数纠偏", type_label: "剧集", title, year: yearNum || "",
+                            season: `S${season}`, tmdb_id: tmdbId,
+                            ep_info: `总集数 ${existingSym.totalEp}→${totalEp}`,
+                            reason: blockedUpdates.includes(existingSym.id)
+                                ? "待核对：上次更新未确认，暂停重试"
+                                : "待核对：其他来源或未确认管理权限，未改动"
+                        });
+                        continue;
+                    }
                     tasks.push({
                         op: "u",
                         sid: existingSym.id,
@@ -576,10 +617,13 @@ function formatEpInfo(task, resolvedStartEp) {
     return parts.join(" · ");
 }
 
-function saveCursorSafe(state) {
+function saveCursorSafe(state, key) {
     const payload = {
+        run: state.run,
+        signature: state.signature,
+        no_progress: state.no_progress,
         index: state.index,
-        tasks: state.tasks,
+        tasks: state.tasks.slice(state.index),
         stats: state.stats,
         created_sm: state.created_sm.slice(0, 60),
         created_mp: state.created_mp.slice(0, 60),
@@ -589,13 +633,26 @@ function saveCursorSafe(state) {
         mp_total: state.mp_total,
         sym_total: state.sym_total
     };
-    while (jsonByteLen(payload) > MAX_KV_BYTES && payload.records.length > 0) {
-        payload.records.pop();
+    // Split oversized queues instead of discarding work at the tail.
+    if (jsonByteLen(payload) > MAX_KV_BYTES) {
+        let chunk = [], bytes = 2;
+        payload.parts = 0;
+        function flush() {
+            symedia.kv.set({ key: key + ":" + payload.parts++, value: chunk, ttl_seconds: 3600 });
+            chunk = [];
+            bytes = 2;
+        }
+        for (const task of payload.tasks) {
+            const len = jsonByteLen(task) + 1;
+            if (bytes + len > MAX_KV_BYTES && chunk.length) flush();
+            chunk.push(task);
+            bytes += len;
+        }
+        if (chunk.length) flush();
+        payload.tasks = [];
+        while (payload.records.length && jsonByteLen(payload) > MAX_KV_BYTES) payload.records.pop();
     }
-    while (jsonByteLen(payload) > MAX_KV_BYTES && payload.tasks.length > payload.index + 1) {
-        payload.tasks.pop();
-    }
-    symedia.kv.set({ key: CURSOR_KEY, value: payload, ttl_seconds: 3600 });
+    symedia.kv.set({ key, value: payload, ttl_seconds: 3600 });
 }
 
 function sendSyncNotify(createdSm, createdMp, updatedEp) {
@@ -647,6 +704,7 @@ function buildMetrics(state, scanned, extraNote) {
         { label: "MP→SM 新增", value: s.created_sm || 0 },
         { label: "SM→MP 新增", value: s.created_mp || 0 },
         { label: "总集数纠偏", value: s.updated_ep || 0 },
+        { label: "纠偏待核对", value: s.review || 0 },
         { label: "预览命中", value: s.dry_run || 0 },
         { label: "两侧已同步", value: s.already_synced || 0 },
         { label: "Emby 已入库", value: s.emby_exists || 0 },
@@ -661,6 +719,10 @@ function buildMetrics(state, scanned, extraNote) {
 
 function main(ctx) {
     httpCalls = 0;
+    cachedBudget = null;
+    budgetDeadline = 0;
+    localCallsSinceBudget = 0;
+    const sliceEnd = Date.now() + SLICE_MS;
     const input = (ctx && ctx.input) || {};
     const trigger = (ctx && ctx.trigger) || "manual";
 
@@ -678,9 +740,11 @@ function main(ctx) {
 
     if (input.action === "clear_state") {
         symedia.kv.delete(CURSOR_KEY);
+        symedia.kv.delete(CURSOR_KEY + ":preview");
+        symedia.kv.delete(UPDATE_GUARD);
         symedia.kv.delete(PUSHED_MP_KEY);
         symedia.kv.delete(LAST_RESULT_KEY);
-        symedia.log.info("已清空 MoviePilot 同步断点缓存与反向推送去重记录");
+        symedia.log.info("已重置同步断点、纠偏未确认标记、反向推送去重记录和上次结果");
         return {
             metrics: [{ label: "状态", value: "已重置" }],
             highlights: [],
@@ -692,7 +756,10 @@ function main(ctx) {
     const checkpoint = ctx && ctx.checkpoint;
     const isContinuation = Boolean(checkpoint) || trigger === "continuation";
 
-    const dryRun = input.dry_run === true || Boolean(settings.dry_run);
+    const dryRun = input.dry_run === true || Boolean(settings.dry_run) || Boolean(checkpoint?.state?.preview);
+    const run = checkpoint?.state?.task || ctx?.task_id || "mp-sync";
+    const cursorKey = CURSOR_KEY + (dryRun ? ":preview" : "");
+    const signature = symedia.util.sha256(JSON.stringify(settings));
     const targetId = asStr(settings.target_id);
     const embyServerId = asStr(settings.emby_server_id);
     const skipInEmby = settings.skip_in_emby !== false;
@@ -702,10 +769,21 @@ function main(ctx) {
     let state = null;
     let hadSavedCursor = false;
     if (isContinuation) {
-        state = symedia.kv.get(CURSOR_KEY);
-        hadSavedCursor = Boolean(state);
+        state = symedia.kv.get(cursorKey);
+        if (!state || state.run !== run || state.signature !== signature || state.dry_run !== dryRun) {
+            throw Error("同步配置或任务已改变，已停止使用旧断点");
+        }
+        for (let part = 0; part < (state.parts || 0); part++) {
+            const chunk = symedia.kv.get(cursorKey + ":" + part);
+            if (!Array.isArray(chunk)) throw Error("断点分片未找到，请重新同步");
+            state.tasks.push(...chunk);
+        }
+        state.tasks = new Array(state.index).concat(state.tasks);
+        hadSavedCursor = true;
     }
 
+    const owned = symedia.kv.get(OWNED_KEY) || [];
+    const blockedUpdates = symedia.kv.get(UPDATE_GUARD) || [];
     const pushedMpRaw = symedia.kv.get(PUSHED_MP_KEY);
     const pushedMp = pushedMpRaw && typeof pushedMpRaw === "object" && !Array.isArray(pushedMpRaw) ? pushedMpRaw : {};
     let pushedMpDirty = false;
@@ -725,8 +803,9 @@ function main(ctx) {
             failed: 0
         };
         const records = [];
-        const tasks = buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp);
+        const tasks = buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned, blockedUpdates);
         state = {
+            run, signature,
             index: 0,
             tasks,
             stats,
@@ -748,6 +827,8 @@ function main(ctx) {
     const updatedEp = state.updated_ep || [];
     const records = state.records || [];
     let index = asInt(state.index, 0);
+    const firstIndex = index;
+    let refreshed = null;
     let paused = null;
     let hitLimitNote = "";
 
@@ -759,7 +840,24 @@ function main(ctx) {
         const dirLabel = task.op === "sm" ? "SM→MP" : (task.op === "u" ? "集数纠偏" : "MP→SM");
 
         try {
+            if (index > firstIndex && Date.now() >= sliceEnd) throw PAUSE_SIGNAL;
             if (task.op === "u") {
+                if (isContinuation && !refreshed) {
+                    refreshed = new Map(listAllSymediaSubscribes().map(raw => {
+                        const sub = normalizeSymediaItem(raw);
+                        return [sub.id, sub];
+                    }));
+                }
+                if (refreshed) {
+                    const sub = refreshed.get(task.sid);
+                    if (!mayCorrect(sub, targetId, owned, blockedUpdates) || sub.type !== "tv" ||
+                        sub.tmdbId !== task.id || sub.season !== season || sub.totalEp >= task.te) {
+                        stats.review = (stats.review || 0) + 1;
+                        pushRecord(records, {direction: dirLabel, type_label: typeLabel, title: task.n,
+                            tmdb_id: task.id, season: `S${season}`, reason: "待核对：续跑时订阅状态已变化，未改动"});
+                        continue;
+                    }
+                }
                 if (effectiveDryRun) {
                     stats.dry_run += 1;
                     pushRecord(records, {
@@ -774,11 +872,16 @@ function main(ctx) {
                     });
                     continue;
                 }
-                checkBudget(12, false);
+                beforeSymediaWrite();
+                // A denied write can terminate the worker without running catch/finally.
+                blockedUpdates.push(task.sid);
+                saveBoundedKeys(UPDATE_GUARD, blockedUpdates);
                 symedia.subscriptions.update({
                     id: task.sid,
                     total_episode_count: task.te
                 });
+                blockedUpdates.pop();
+                saveBoundedKeys(UPDATE_GUARD, blockedUpdates);
                 stats.updated_ep += 1;
                 const desc = `总集数 ${task.ote}→${task.te}`;
                 updatedEp.push({ tmdb_id: task.id, season, title: task.n, from: task.ote, to: task.te, desc });
@@ -836,12 +939,12 @@ function main(ctx) {
                     continue;
                 }
 
-                if (maxCreate > 0 && createdSm.length >= maxCreate) {
+                if (maxCreate > 0 && stats.created_sm >= maxCreate) {
                     hitLimitNote = `MP→SM 已达单次上限 (${maxCreate})`;
                     continue;
                 }
 
-                checkBudget(12, false);
+                beforeSymediaWrite();
                 const createReq = {
                     type,
                     tmdb_id: task.id,
@@ -861,12 +964,21 @@ function main(ctx) {
                 } catch (createErr) {
                     if (createErr && createErr.name === "SymediaError" && createErr.code === "INVALID_ARGUMENT" && createReq.transfered_episodes) {
                         delete createReq.transfered_episodes;
+                        beforeSymediaWrite();
                         receipt = symedia.subscriptions.create(createReq);
                     } else {
                         throw createErr;
                     }
                 }
                 if (receipt && receipt.created) {
+                    const sid = asStr(receipt.id || receipt.subscription_id);
+                    if (type === "tv" && sid) {
+                        const key = ownedKey({id: sid, tmdbId: task.id, season}, targetId);
+                        if (!owned.includes(key)) {
+                            owned.push(key);
+                            saveBoundedKeys(OWNED_KEY, owned);
+                        }
+                    }
                     stats.created_sm += 1;
                     createdSm.push({ type, tmdb_id: task.id, season, title: task.n, start_ep: resolvedStartEp });
                     pushRecord(records, {
@@ -919,7 +1031,7 @@ function main(ctx) {
                     continue;
                 }
 
-                if (maxCreate > 0 && createdMp.length >= maxCreate) {
+                if (maxCreate > 0 && stats.created_mp >= maxCreate) {
                     hitLimitNote = hitLimitNote ? `${hitLimitNote}；SM→MP 已达上限 (${maxCreate})` : `SM→MP 已达单次上限 (${maxCreate})`;
                     continue;
                 }
@@ -980,6 +1092,7 @@ function main(ctx) {
             }
             if (err && err.name === "SymediaError") {
                 if (task.op === "u" && (err.code === "FORBIDDEN" || err.code === "PERMISSION_DENIED" || err.code === "NOT_FOUND" || err.code === "INVALID_ARGUMENT")) {
+                    stats.review = (stats.review || 0) + 1;
                     pushRecord(records, {
                         direction: dirLabel,
                         type_label: typeLabel,
@@ -988,7 +1101,7 @@ function main(ctx) {
                         season: `S${season}`,
                         ep_info: formatEpInfo(task, 1),
                         tmdb_id: task.id,
-                        reason: `跳过总集数更新（${err.code === "INVALID_ARGUMENT" ? "宿主参数校验拒绝" : "非本扩展创建的订阅"}: ${err.code}）`
+                        reason: `待核对：宿主未完成集数更新（${err.code}）`
                     });
                     continue;
                 }
@@ -1021,17 +1134,21 @@ function main(ctx) {
     }
 
     if (paused === PAUSE_SIGNAL && index < tasks.length) {
+        if (isContinuation && index === firstIndex && state.no_progress) {
+            throw Error("连续两段预算不足，已停止续跑，下轮将重新比对两侧订阅");
+        }
+        state.no_progress = index === firstIndex;
         state.index = index;
         state.stats = stats;
         state.created_sm = createdSm;
         state.created_mp = createdMp;
         state.updated_ep = updatedEp;
         state.records = records;
-        saveCursorSafe(state);
+        saveCursorSafe(state, cursorKey);
         const cpRes = symedia.runtime.checkpoint({
             cursor: String(index),
             progress,
-            state: { task: (checkpoint && checkpoint.state && checkpoint.state.task) || (ctx && ctx.task_id) || "mp-sync" },
+            state: { task: run, preview: effectiveDryRun },
             continue: true
         });
         return {
@@ -1042,7 +1159,7 @@ function main(ctx) {
     }
 
     if (hadSavedCursor) {
-        symedia.kv.delete(CURSOR_KEY);
+        symedia.kv.delete(cursorKey);
     }
     if (isContinuation) {
         symedia.runtime.checkpoint({
@@ -1061,7 +1178,7 @@ function main(ctx) {
         saveLastResultSafe(finalMetrics, records);
     }
     symedia.log.info(
-        `MP↔Symedia 同步完成：MP ${state.mp_total} / SM ${state.sym_total}，MP→SM +${stats.created_sm || 0}，SM→MP +${stats.created_mp || 0}，集数纠偏 ${stats.updated_ep || 0}，失败 ${stats.failed || 0}`
+        `MP↔Symedia ${effectiveDryRun ? "预览" : "同步"}完成：MP ${state.mp_total} / SM ${state.sym_total}，MP→SM +${stats.created_sm || 0}，SM→MP +${stats.created_mp || 0}，集数纠偏 ${stats.updated_ep || 0}，待核对 ${stats.review || 0}，失败 ${stats.failed || 0}`
     );
 
     return buildMpResultView(finalMetrics, records);

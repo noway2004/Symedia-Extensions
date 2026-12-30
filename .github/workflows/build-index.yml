@@ -35,8 +35,8 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Test hot subscription checkpoints and recovery
-        run: node --test tests/hot-auto-subscribe.test.cjs
+      - name: Test subscription sync, checkpoints and recovery
+        run: node --test tests/*.test.cjs
 
       - name: Audit, pack .smpkg, and generate index.json
         run: python3 scripts/build_index.py --repo "${{ github.repository }}" --mode release --release-tag "${RELEASE_TAG}"
