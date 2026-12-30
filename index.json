@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-30T07:09:12Z",
+  "generated_at": "2026-12-30T07:56:12Z",
   "entries": [
     {
       "id": "org.symedia.hot-auto-subscribe",
@@ -14,13 +14,13 @@
     },
     {
       "id": "org.symedia.mp-subscribe-sync",
-      "version": "2.1.4",
+      "version": "2.1.5",
       "sdk_version": "2",
       "name": "MoviePilot 订阅同步",
-      "description": "MoviePilot 与 Symedia 双向同步电影和剧集，只增不删。支持 Emby 查重和缺集续订。仅对可确认归属的订阅纠偏，慢任务分段续跑。",
-      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/mp-subscribe-sync-v2.1.4/org.symedia.mp-subscribe-sync-2.1.4.smpkg",
-      "size": 13891,
-      "sha256": "3902e5a2d669288ec743cd8e78d13577965c8ad3d76505cbe188f03bf9c3f944",
+      "description": "MoviePilot 与 Symedia 双向同步电影和剧集，只增不删。支持 Emby 查重和缺集续订。优先上调已管理剧集总集数，支持待定订阅纠偏，慢任务分段续跑。",
+      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/mp-subscribe-sync-v2.1.5/org.symedia.mp-subscribe-sync-2.1.5.smpkg",
+      "size": 14844,
+      "sha256": "23501c74181c72a023e5dfaf72d7983932cc9f5d1490d33954b94b1771d42ce8",
       "homepage": "https://github.com/noway2004/Symedia-Extensions/tree/main/extensions/org.symedia.mp-subscribe-sync"
     }
   ]
