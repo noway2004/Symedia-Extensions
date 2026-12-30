@@ -1,8 +1,8 @@
 {
   "id": "org.symedia.mp-subscribe-sync",
   "name": "MoviePilot 订阅同步",
-  "description": "MoviePilot 与 Symedia 双向同步电影和剧集，只增不删。支持 Emby 查重和缺集续订。仅对可确认归属的订阅纠偏，慢任务分段续跑。",
-  "version": "2.1.4",
+  "description": "MoviePilot 与 Symedia 双向同步电影和剧集，只增不删。支持 Emby 查重和缺集续订。优先上调已管理剧集总集数，支持待定订阅纠偏，慢任务分段续跑。",
+  "version": "2.1.5",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": [
@@ -154,7 +154,13 @@
       {
         "key": "sync_total_episodes",
         "type": "boolean",
-          "label": "MP 总集数更大时仅更新本扩展可确认管理的订阅",
+        "label": "仅上调本扩展管理的剧集总集数（自动总集数可参考连续下载记录）",
+        "default": true
+      },
+      {
+        "key": "sync_pending_totals",
+        "type": "boolean",
+        "label": "即使未勾选待定 (P)，也核对已有剧集总集数（不创建新订阅）",
         "default": true
       },
       {
@@ -375,6 +381,7 @@
           "skip_zero_lack_tv",
           "only_best_version_movies",
           "sync_total_episodes",
+          "sync_pending_totals",
           "sync_episode_progress",
           "push_paused_symedia",
           "min_year",

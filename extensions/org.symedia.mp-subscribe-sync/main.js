@@ -1,6 +1,6 @@
 const ENDPOINT_ID = "moviepilot";
 const EXTENSION_ID = "org.symedia.mp-subscribe-sync";
-const CURSOR_KEY = "mp_sync_cursor_v4";
+const CURSOR_KEY = "mp_sync_cursor_v5";
 const OWNED_KEY = "mp_created_tv_v1";
 const UPDATE_GUARD = "mp_update_guard_v1";
 const SLICE_MS = 18000;
@@ -327,6 +327,8 @@ function normalizeSymediaItem(sub) {
         transferred,
         paused: Boolean(sub.paused),
         owner: asStr(sub.extension_id),
+        ambiguous: type === "tv" && (!positiveNumber(sub.season, 2000) ||
+            !positiveNumber(sub.tmdb_id ?? sub.tmdbid, Number.MAX_SAFE_INTEGER) || !!sub.episode_group),
         unmanaged: Boolean(sub.adopted || sub.governance_paused || sub.can_update === false)
     };
 }
@@ -346,13 +348,39 @@ function ownedKey(s, targetId) {
 
 // Reading a subscription or matching its title/TMDB ID does not grant write access.
 function mayCorrect(s, targetId, owned, blockedUpdates) {
-    if (!s || !s.id || s.unmanaged || s.paused || blockedUpdates.includes(s.id)) return false;
+    if (!s || !s.id || s.ambiguous || s.unmanaged || s.paused || blockedUpdates.includes(s.id)) return false;
     return s.owner ? s.owner === EXTENSION_ID : owned.includes(ownedKey(s, targetId));
 }
 
 function saveBoundedKeys(key, keys) {
     while (keys.length && jsonByteLen(keys) > MAX_KV_BYTES) keys.shift();
     symedia.kv.set({key, value: keys});
+}
+
+// Never interpret a title, quality score, season zero or a partial number as an episode.
+function positiveNumber(value, limit) {
+    if (typeof value !== "number" && !(typeof value === "string" && /^\d+$/.test(value.trim()))) return 0;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n > 0 && n <= limit ? n : 0;
+}
+
+function correctionTarget(item) {
+    const declared = positiveNumber(item.total_episode, 2000);
+    if (!declared || item.episode_group || !positiveNumber(item.season, 2000) ||
+        !positiveNumber(item.tmdbid, Number.MAX_SAFE_INTEGER)) return null;
+    let total = declared;
+    // Only trust a contiguous run of recorded downloads beyond an automatic total.
+    if (item.manual_total_episode === 0 || item.manual_total_episode === false) {
+        let note = item.note;
+        if (typeof note === "string") {
+            try { note = JSON.parse(note); } catch (_) { note = null; }
+        }
+        if (Array.isArray(note)) {
+            const episodes = new Set(note.map(v => positiveNumber(v, 2000)));
+            while (episodes.has(total + 1)) total++;
+        }
+    }
+    return {total, declared};
 }
 
 function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned = [], blockedUpdates = []) {
@@ -382,11 +410,13 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned
         symNormList.push(s);
         const key = `${s.type}:${s.tmdbId}:${s.season}`;
         if (!symMap.has(key)) symMap.set(key, s);
+        else symMap.get(key).ambiguous = true;
     }
 
     const mpAllKeys = new Set();
     const tasks = [];
     const seenMp = new Set();
+    const pairs = new Map();
 
     for (let i = 0; i < mpRaw.length; i++) {
         const item = mpRaw[i] || {};
@@ -408,7 +438,12 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned
             : asInt(item.lack_episode, -1);
         const bestVersion = Boolean(item.best_version);
 
-        if (!type || !allowTypes.has(type) || !allowStates.has(state)) {
+        const key = `${type}:${tmdbId}:${season}`;
+        const existingSym = symMap.get(key);
+        // Pending is an update-only exception. Never widen creation or reverse sync.
+        const pendingUpdate = state === "P" && type === "tv" && existingSym &&
+            syncTotalEpisodes && settings.sync_pending_totals !== false;
+        if (!type || !allowTypes.has(type) || (!allowStates.has(state) && !pendingUpdate)) {
             stats.filtered += 1;
             continue;
         }
@@ -435,47 +470,21 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned
             continue;
         }
 
-        const key = `${type}:${tmdbId}:${season}`;
-        if (seenMp.has(key)) continue;
-        seenMp.add(key);
-
-        const existingSym = symMap.get(key);
         if (existingSym) {
-            if (type === "tv" && existingSym.id && !existingSym.paused) {
-                const needTotal = syncTotalEpisodes && totalEp >= 1 && totalEp <= 2000 && totalEp > existingSym.totalEp;
-                if (needTotal) {
-                    if (!mayCorrect(existingSym, asStr(settings.target_id), owned, blockedUpdates)) {
-                        stats.review = (stats.review || 0) + 1;
-                        pushRecord(records, {
-                            direction: "集数纠偏", type_label: "剧集", title, year: yearNum || "",
-                            season: `S${season}`, tmdb_id: tmdbId,
-                            ep_info: `总集数 ${existingSym.totalEp}→${totalEp}`,
-                            reason: blockedUpdates.includes(existingSym.id)
-                                ? "待核对：上次更新未确认，暂停重试"
-                                : "待核对：其他来源或未确认管理权限，未改动"
-                        });
-                        continue;
-                    }
-                    tasks.push({
-                        op: "u",
-                        sid: existingSym.id,
-                        t: "t",
-                        id: tmdbId,
-                        s: season,
-                        n: title.slice(0, 64),
-                        y: yearNum,
-                        te: totalEp,
-                        ote: existingSym.totalEp,
-                        se: startEp,
-                        le: lackEp,
-                        bv: bestVersion ? 1 : 0
-                    });
-                    continue;
-                }
+            if (type !== "tv" || !syncTotalEpisodes || existingSym.paused || state === "S") {
+                stats.already_synced += 1;
+                continue;
             }
-            stats.already_synced += 1;
+            const target = correctionTarget(item);
+            const prev = pairs.get(key);
+            if (!prev || (target && target.total > prev.te)) {
+                pairs.set(key, {existingSym, te: target?.total || 0, declared: target?.declared || 0,
+                    title, yearNum, tmdbId, season, state});
+            }
             continue;
         }
+        if (seenMp.has(key)) continue;
+        seenMp.add(key);
 
         if (type === "tv" && skipZeroLackTv && lackEp === 0) {
             stats.filtered += 1;
@@ -507,6 +516,34 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned
         tasks.push(createTask);
     }
 
+    // Process corrections before slow Emby lookups or new subscriptions.
+    for (const {existingSym: sub, te, declared, title, yearNum, tmdbId, season, state} of pairs.values()) {
+        if (state === "P" && te) {
+            stats.pending_checked = (stats.pending_checked || 0) + 1;
+            if (mayCorrect(sub, asStr(settings.target_id), owned, blockedUpdates)) {
+                stats.pending_owned = (stats.pending_owned || 0) + 1;
+            }
+        }
+        if (te <= sub.totalEp) {
+            stats.already_synced += 1;
+            continue;
+        }
+        const via = (state === "P" ? "MP 待定" : "MP") +
+            (te > declared ? `，标注 ${declared} 集，连续下载至 ${te} 集` : " 总集数");
+        if (!mayCorrect(sub, asStr(settings.target_id), owned, blockedUpdates)) {
+            stats.review = (stats.review || 0) + 1;
+            pushRecord(records, {
+                direction: "集数纠偏", type_label: "剧集", title, year: yearNum || "",
+                season: `S${season}`, tmdb_id: tmdbId,
+                ep_info: `总集数 ${sub.totalEp}→${te}（${via}）`,
+                reason: blockedUpdates.includes(sub.id) ? "待核对：上次更新未确认，暂停重试" :
+                    sub.ambiguous ? "待核对：季号或订阅不唯一" : "待核对：其他来源或未确认管理权限，未改动"
+            });
+            continue;
+        }
+        tasks.push({op: "u", sid: sub.id, t: "t", id: tmdbId, s: season,
+            n: title.slice(0, 64), y: yearNum, te, ote: sub.totalEp, via});
+    }
     tasks.reverse();
 
     if (doSymToMp) {
@@ -605,7 +642,7 @@ function inspectEmby(serverId, type, tmdbId, season, totalEp, startEp) {
 
 function formatEpInfo(task, resolvedStartEp) {
     if (task.op === "u") {
-        return `总集数 ${task.ote}→${task.te}`;
+        return `总集数 ${task.ote}→${task.te}（${task.via}）`;
     }
     const wash = task.op === "sm" ? "MP默认" : (task.bv ? "洗版" : "普通");
     if (task.t === "m") return wash;
@@ -704,6 +741,7 @@ function buildMetrics(state, scanned, extraNote) {
         { label: "MP→SM 新增", value: s.created_sm || 0 },
         { label: "SM→MP 新增", value: s.created_mp || 0 },
         { label: "总集数纠偏", value: s.updated_ep || 0 },
+        { label: "待定已核对 / 可管理", value: [s.pending_checked || 0, s.pending_owned || 0].join(" / ") },
         { label: "纠偏待核对", value: s.review || 0 },
         { label: "预览命中", value: s.dry_run || 0 },
         { label: "两侧已同步", value: s.already_synced || 0 },
@@ -843,20 +881,20 @@ function main(ctx) {
             if (index > firstIndex && Date.now() >= sliceEnd) throw PAUSE_SIGNAL;
             if (task.op === "u") {
                 if (isContinuation && !refreshed) {
-                    refreshed = new Map(listAllSymediaSubscribes().map(raw => {
-                        const sub = normalizeSymediaItem(raw);
-                        return [sub.id, sub];
-                    }));
+                    const current = buildWorkQueue(fetchMpSubscribes(settings), listAllSymediaSubscribes(),
+                        settings, {filtered: 0, unrecognized: 0, already_synced: 0}, [], pushedMp, owned, blockedUpdates);
+                    refreshed = new Map(current.filter(x => x.op === "u").map(x => [x.sid, x]));
                 }
                 if (refreshed) {
-                    const sub = refreshed.get(task.sid);
-                    if (!mayCorrect(sub, targetId, owned, blockedUpdates) || sub.type !== "tv" ||
-                        sub.tmdbId !== task.id || sub.season !== season || sub.totalEp >= task.te) {
+                    const fresh = refreshed.get(task.sid);
+                    if (!fresh || fresh.id !== task.id || fresh.s !== season || fresh.te !== task.te) {
                         stats.review = (stats.review || 0) + 1;
                         pushRecord(records, {direction: dirLabel, type_label: typeLabel, title: task.n,
                             tmdb_id: task.id, season: `S${season}`, reason: "待核对：续跑时订阅状态已变化，未改动"});
                         continue;
                     }
+                    task.ote = fresh.ote;
+                    task.via = fresh.via;
                 }
                 if (effectiveDryRun) {
                     stats.dry_run += 1;
@@ -868,7 +906,7 @@ function main(ctx) {
                         season: `S${season}`,
                         ep_info: formatEpInfo(task, 1),
                         tmdb_id: task.id,
-                        reason: `预览：总集数 ${task.ote}→${task.te}`
+                        reason: `预览：总集数 ${task.ote}→${task.te}（${task.via}）`
                     });
                     continue;
                 }
@@ -883,7 +921,7 @@ function main(ctx) {
                 blockedUpdates.pop();
                 saveBoundedKeys(UPDATE_GUARD, blockedUpdates);
                 stats.updated_ep += 1;
-                const desc = `总集数 ${task.ote}→${task.te}`;
+                const desc = `总集数 ${task.ote}→${task.te}（${task.via}）`;
                 updatedEp.push({ tmdb_id: task.id, season, title: task.n, from: task.ote, to: task.te, desc });
                 pushRecord(records, {
                     direction: dirLabel,

@@ -34,6 +34,7 @@ function host() {
             list:({page,count})=>copy(h.sm.slice((page-1)*count,page*count)),
             update(req){
                 h.updates.push(copy(req));
+                h.now+=h.updateDelay||0;
                 if(h.kill)throw Error("worker terminated");
                 return {ok:true};
             },
@@ -121,11 +122,12 @@ test("preview cannot consume a live cursor or update subscriptions or history",(
 
 test("continuation checks new subscription owner before correcting episode counts",()=>{
     const h=host();
-    h.mp=[mp(1),mp(2)];h.sm=[sm(1,owner)];h.createDelay=27000;
+    h.mp=[mp(1),mp(2)];h.sm=[sm(1,owner),sm(2,owner)];h.updateDelay=27000;
     const cp=h.run().checkpoint;
+    assert.ok(cp.continue);
     h.sm[0].extension_id="other";
     assert.equal(metric(h.run(cp),"纠偏待核对"),1);
-    assert.equal(h.updates.length,0);
+    assert.deepEqual(h.updates,[{id:"sm-2",total_episode_count:20}]);
 });
 
 test("preview retains read-only mode even when continuation input is empty",()=>{
@@ -167,4 +169,83 @@ test("short budgets stop in a bounded way without calling create",()=>{
     const cp=h.run().checkpoint;
     assert.throws(()=>h.run(cp),/预算不足/);
     assert.equal(h.creates.length,0);
+});
+
+test("pending TV can raise an existing 9 to 23 without opting in to pending creations",()=>{
+    const h=host();
+    h.mp=[{...mp(1),state:"P",total_episode:23,lack_episode:0},
+        {...mp(2),state:"P"},{...mp(3),state:"P",type:"movie"}];
+    h.sm=[{...sm(1,owner),total_episode_count:9}];
+    const before=h.run(undefined,true);
+    assert.equal(metric(before,"待定已核对 / 可管理"),"1 / 1");
+    assert.match(before.records[0].reason,/9→23.*待定/);
+    assert.equal(h.updates.length+h.creates.length+h.kv.size,0);
+    h.run();
+    assert.deepEqual(h.updates,[{id:"sm-1",total_episode_count:23}]);
+    h.sm[0].total_episode_count=23;
+    h.run();
+    assert.equal(h.updates.length,1);
+    assert.equal(h.creates.length+h.posts.length,0);
+});
+
+test("pending exception obeys filters, direction and both total switches",()=>{
+    for(const cfg of [{sync_pending_totals:false},{sync_total_episodes:false},
+        {media_types:["movie"]},{sync_direction:"symedia_to_mp"},
+        {blocked_titles:["剧集1"]},{blocked_tmdb_ids:["1"]},{min_year:2027}]){
+        const h=host();Object.assign(h.settings,cfg);
+        h.mp=[{...mp(1),state:"P"}];h.sm=[sm(1,owner)];h.run();
+        assert.equal(h.updates.length+h.creates.length+h.posts.length,0,JSON.stringify(cfg));
+    }
+    const h=host();h.settings.mp_states=["P"];
+    h.mp=[{...mp(1),state:"P"}];h.run();
+    assert.equal(h.creates.length,1);
+});
+
+test("duplicate MP rows use highest valid total, independent of order, before creation",()=>{
+    for(const reverse of [true,false]){
+        const h=host();h.sm=[sm(1,owner)];
+        h.mp=[mp(1),{...mp(1),state:"P",total_episode:23},{...mp(1),total_episode:"42x"},
+              {...mp(1),total_episode:2001},mp(2)];
+        if(reverse)h.mp.reverse();
+        h.updateDelay=19000;
+        const cp=h.run().checkpoint;
+        assert.ok(cp.continue);assert.equal(h.creates.length,0);
+        assert.deepEqual(h.updates,[{id:"sm-1",total_episode_count:23}]);
+        h.run(cp);assert.equal(h.creates.length,1);
+    }
+});
+
+test("only a contiguous recorded run can extend an explicit automatic total",()=>{
+    for(const [over,expected] of [
+        [{note:"[19,20,21,23]"},21],[{note:[21,19,20,20]},21],
+        [{note:["19x",20,2026]},18],[{note:[20]},18],
+        [{note:[19],manual_total_episode:1},18],[{note:[19],manual_total_episode:undefined},18],
+        [{note:"[19,"},18],[{note:[19],episode_group:"custom"},18],
+        [{note:[19],total_episode:0},18]]){
+        const h=host();h.sm=[sm(1,owner)];
+        h.mp=[{...mp(1),total_episode:18,manual_total_episode:0,...over}];
+        h.run();
+        assert.equal(h.updates[0]?.total_episode_count??18,expected);
+    }
+});
+
+test("ambiguous ownership, duplicate targets, specials, groups and pauses are protected",()=>{
+    const h=host();h.settings.mp_states=["R","N","S"];
+    h.mp=[{...mp(1),state:"P"},mp(2),{...mp(3),season:0},{...mp(4),state:"S"},
+        {...mp(5),episode_group:"custom"},mp(6),mp(7),{...mp(8),state:"P"}];
+    h.sm=[sm(1,"other"),sm(2,owner),{...sm(2,owner),id:"dup"},sm(3,owner),sm(4,owner),
+        sm(5,owner),{...sm(6,owner),season:0},{...sm(7,owner),paused:true},sm(8)];
+    const r=h.run();
+    assert.equal(h.updates.length+h.creates.length+h.posts.length,0);
+    assert.equal(metric(r,"纠偏待核对"),4);
+});
+
+test("continuation drops a stale total when MP changes, disappears or pauses",()=>{
+    for(const change of [{total_episode:19},{state:"S"},null]){
+        const h=host();h.mp=[mp(1),mp(2)];h.sm=[sm(1,owner),sm(2,owner)];h.updateDelay=19000;
+        const cp=h.run().checkpoint;
+        if(change)Object.assign(h.mp[0],change);else h.mp.shift();
+        assert.equal(metric(h.run(cp),"纠偏待核对"),1);
+        assert.deepEqual(h.updates,[{id:"sm-2",total_episode_count:20}]);
+    }
 });
