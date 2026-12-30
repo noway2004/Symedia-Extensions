@@ -66,6 +66,10 @@ function rulesFor(settings, group) {
 
 // 宿主的 budget 只报告 HTTP 字节数，32 次请求上限需在当前 Worker 内单独计数。
 // 同时在本地缓存 budget 状态并按需校准，避免每次循环都写一次 runtime.budget 审计记录导致 SQLite 锁竞争。
+const HTTP_PER_WORKER = 16;
+const SLICE_MS = 18000;
+const SAVE_EVERY = 8;
+const FINISH_MS = 6000;
 let httpCalls = 0;
 let cachedBudget = null;
 let budgetDeadline = 0;
@@ -76,16 +80,16 @@ function noteSdkCall(count = 1) {
 }
 function budget(minCalls = 16, force = false) {
     const now = Date.now();
-    if (httpCalls >= 24) throw pause;
-    if (cachedBudget && budgetDeadline - now < 5000) throw pause;
+    if (httpCalls >= HTTP_PER_WORKER) throw pause;
+    if (cachedBudget && budgetDeadline - now < FINISH_MS + 3000) throw pause;
     const estRemaining = cachedBudget ? cachedBudget.calls_remaining - localCallsSinceBudget : 0;
     const needRefresh = force || !cachedBudget || localCallsSinceBudget >= 10 || estRemaining <= minCalls + 10 || budgetDeadline - now < 12000;
     if (needRefresh) {
         const b = symedia.runtime.budget();
         cachedBudget = b;
-        budgetDeadline = Date.now() + b.remaining_ms;
+        budgetDeadline = Math.min(budgetDeadline || Infinity, now + b.remaining_ms);
         localCallsSinceBudget = 0;
-        if (httpCalls >= 24 || b.calls_remaining < minCalls || b.remaining_ms < 5000 || b.http_bytes_limit - b.http_bytes_used < 768 * 1024) throw pause;
+        if (b.calls_remaining < minCalls || budgetDeadline - Date.now() < FINISH_MS + 3000 || b.http_bytes_limit - b.http_bytes_used < 768 * 1024) throw pause;
         return b;
     }
     if (estRemaining < minCalls || cachedBudget.http_bytes_limit - cachedBudget.http_bytes_used < 768 * 1024) throw pause;
@@ -96,10 +100,10 @@ function makeClient(settings) {
     const proxy = settings.use_proxy ? "host" : "direct";
     const credentials = new Set(symedia.secrets.list().filter(s => s.configured).map(s => s.ref));
     noteSdkCall(1);
-    const b0 = budget(16, true);
-    const deadline = Date.now() + b0.remaining_ms;
+    budget(16, true);
     function request(url, query, headers, ref, json) {
-        const timeout_ms = Math.min(ref ? 14000 : 12000, deadline - Date.now() - 2000);
+        if (httpCalls >= HTTP_PER_WORKER) throw pause;
+        const timeout_ms = Math.min(ref ? 14000 : 12000, budgetDeadline - Date.now() - FINISH_MS);
         if (timeout_ms < 3000) throw pause;
         const options = {url, query, headers, response_type: "json", proxy: ref ? proxy : "direct",
             method: json ? "POST" : "GET", json, timeout_ms};
@@ -323,6 +327,7 @@ function details(client, item, tmdb_id, minYear) {
         let target = seasons.find(s => s.season_number === season);
         if (fallback && !target) {
             try {
+                noteSdkCall();
                 target = symedia.tmdb.season({id: tmdb_id, season});
             } catch (err) {
                 if (err.name !== "SymediaError") throw err;
@@ -353,6 +358,7 @@ function lookupDoubanEpisodes(title, season, effYear, doubanId) {
             const queries = season > 1 ? [`${title} 第${season}季`, title] : [title];
             const baseNorm = normTitleKey(cleanTitle(title));
             for (const query of queries) {
+                noteSdkCall();
                 const results = symedia.douban.search({query, type: "tv", count: 10});
                 for (const it of results) {
                     const tNorm = normTitleKey(cleanTitle(it.title));
@@ -371,6 +377,7 @@ function lookupDoubanEpisodes(title, season, effYear, doubanId) {
             }
         }
         if (did) {
+            noteSdkCall();
             const det = symedia.douban.detail({id: did, type: "tv"});
             const eps = Number(det?.episodes_count || 0);
             if (Number.isInteger(eps) && eps >= 1 && eps <= 2000) return eps;
@@ -576,6 +583,21 @@ function chartDigest(rows) {
     return symedia.util.sha256(JSON.stringify(rows.map(r => [r.type, r.tmdb_id, r.douban_id, r.title])));
 }
 
+// A hard stop prevents catch/finally from running. Keep the next unprocessed
+// position in KV independently of the shorter-lived host continuation.
+function saveCursor(key, ttl, value) {
+    if (jsonBytes(value) >= 56 * 1024) {
+        if (value.rows) {
+            value.digest = chartDigest(value.rows);
+            delete value.rows;
+        }
+        if (jsonBytes(value) >= 56 * 1024) delete value.pending;
+        if (jsonBytes(value) >= 56 * 1024) delete value.created;
+    }
+    noteSdkCall();
+    symedia.kv.set({key, value, ttl_seconds: ttl});
+}
+
 function sync(ctx, client, settings, list) {
     const {input, checkpoint} = ctx;
     const manual = input.action === "subscribe_item";
@@ -587,26 +609,46 @@ function sync(ctx, client, settings, list) {
     const cursorKey = settings.dry_run || manual ? `preview:${checkpoint?.state.task || ctx.task_id}` : scope ? `sync_cursor:${scope}` : "sync_cursor";
     const signature = symedia.util.sha256(JSON.stringify([settings, keys]));
     const saved = symedia.kv.get(cursorKey);
-    const resume = saved?.signature === signature ? saved : null;
+    const resume = saved?.signature === signature && keys.includes(saved.source_key) ? saved : null;
     if (checkpoint && !resume) throw Error("同步配置或断点已改变，请重新执行");
+    const live = !manual && !settings.dry_run;
+    // Only pair the two default ticks. A custom 09:30-only schedule must
+    // still work. Expire the marker before the next day.
+    if (!checkpoint && ctx.trigger === "schedule" && !scope && !manual) {
+        const clock = formatCST(new Date().toISOString()).slice(6);
+        if (clock === "08:30") {
+            symedia.kv.set({key: "hot_morning_tick", value: true, ttl_seconds: 5400});
+        } else if (clock === "09:30" && !resume && symedia.kv.get("hot_morning_tick")) {
+            return {metrics: [{label: "自动补跑", value: "无待续扫断点"}], records: [], highlights: []};
+        }
+    }
     const seen = new Set(resume?.seen);
-    const stats = checkpoint?.state.stats || {};
-    const created = checkpoint?.state.created || [];
-    const progress = checkpoint?.progress || {processed: 0, succeeded: 0, failed: 0};
+    const stats = resume?.stats || checkpoint?.state.stats || {};
+    const created = resume?.created || checkpoint?.state.created || [];
+    const progress = resume?.progress || checkpoint?.progress || {processed: 0, succeeded: 0, failed: 0};
+    if (live && resume?.pending?.length) saveHistory(resume.pending);
     const records = [];
     const time = new Date().toISOString();
     let index = resume ? keys.indexOf(resume.source_key) : 0;
     let rows = resume?.rows;
     let itemIndex = resume?.item_index || 0;
     let paused;
+    const sliceEnd = Date.now() + SLICE_MS;
+    function persist(next, pending) {
+        const value = {signature, source_key: keys[index], item_index: next, rows, seen: [...seen]};
+        if (live && paused !== quota) Object.assign(value, {stats, progress, created, pending});
+        saveCursor(cursorKey, settings.dry_run ? 3600 : 604800, value);
+    }
+    if (live && !resume && keys.length) persist(0);
     for (; index < keys.length; index++) {
         const source_key = keys[index];
         const {group, title: source} = manual ? {group: "manual", title: "手动订阅"} : charts[source_key];
         const rules = manual ? null : rulesFor(settings, group);
         try {
+            if (records.length && Date.now() >= sliceEnd) throw pause;
             budget();
             if (!rows) rows = manual ? [manualItem(input)] : readChart(client, source_key, rules, false);
-            if (itemIndex && resume.digest && chartDigest(rows) !== resume.digest) itemIndex = 0;
+            if (itemIndex && resume?.digest && chartDigest(rows) !== resume.digest) itemIndex = 0;
         } catch (err) {
             if (err === pause) {
                 paused = pause;
@@ -623,6 +665,7 @@ function sync(ctx, client, settings, list) {
             const record = {time, source_key, group, source, type: item.type, title: item.title, year: item.year,
                 vote: item.vote, poster: item.poster, tmdb_id: item.tmdb_id, uid: `${source_key}:${item.title}`};
             try {
+                if (records.length && Date.now() >= sliceEnd) throw pause;
                 const remaining = budget().subscription_creates_remaining;
                 [record.status, record.reason] = subscribe(client, settings, list, rules, item, record, seen, remaining);
             } catch (err) {
@@ -644,29 +687,27 @@ function sync(ctx, client, settings, list) {
                 progress.succeeded++;
             }
             if (record.status === "failed") progress.failed++;
-            if (record.season) seen.add(record.uid);
+            if (record.season && record.status !== "failed") seen.add(record.uid);
             progress.processed++;
             stats[record.status] = (stats[record.status] || 0) + 1;
             records.push(record);
+            if (live && (records.length % SAVE_EVERY === 0 || record.status === "subscribed")) {
+                persist(itemIndex + 1, records);
+            }
         }
         if (paused) break;
         itemIndex = 0;
         rows = undefined;
     }
-    const savedHistory = saveHistory(records);
+    const savedHistory = settings.dry_run ? null : saveHistory(records);
     if (paused) {
         const cursor = keys[index];
-        const value = {signature, source_key: cursor, item_index: itemIndex, rows, seen: [...seen]};
-        if (jsonBytes(value) >= 56 * 1024) {
-            value.digest = chartDigest(rows);
-            delete value.rows;
-        }
-        if (!manual || paused === pause) symedia.kv.set({key: cursorKey, value, ttl_seconds: settings.dry_run ? 3600 : 604800});
+        if (!manual || paused === pause) persist(itemIndex);
         if (paused === pause) {
             const state = {task: checkpoint?.state.task || ctx.task_id, stats, created};
             return {...symedia.runtime.checkpoint({cursor, progress, state, continue: true}), records};
         }
-    } else if (saved) symedia.kv.delete(cursorKey);
+    } else if (saved || (live && keys.length)) symedia.kv.delete(cursorKey);
     if (checkpoint) symedia.runtime.checkpoint({cursor: paused ? keys[index] : "done", progress, continue: false});
     if (created.length && settings.notify_on_create !== false) notify(created);
     const metrics = [{label: "扫描条目", value: progress.processed}];
