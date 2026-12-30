@@ -1,8 +1,8 @@
 {
   "id": "org.symedia.hot-auto-subscribe",
   "name": "热播自动订阅",
-  "description": "每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。新版缩短任务分段并提前保存断点，09:30 自动续扫未完成的榜单。",
-  "version": "1.0.4",
+  "description": "每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。分段保存进度，最晚 10:45 再次检查断点，最多自动补跑五次。",
+  "version": "1.0.5",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": ["http.credential_proxy", "media.resolve", "runtime.budget", "runtime.checkpoint", "jobs.runtime"],
@@ -13,7 +13,7 @@
     {"ref": "tmdb_api_key", "placement": "query", "name": "api_key", "hosts": ["api.themoviedb.org"], "methods": ["GET"]},
     {"ref": "bgm_access_token", "placement": "bearer", "hosts": ["api.bgm.tv"], "methods": ["GET", "POST"]}
   ],
-  "schedule": {"cron": "30 8,9 * * *", "timezone": "Asia/Shanghai"},
+  "schedule": {"cron": "30,45 8,9,10 * * *", "timezone": "Asia/Shanghai"},
   "discover": {
     "id": "hot_charts", "title": "热播榜单", "media_types": ["movie", "tv"],
     "filters": [

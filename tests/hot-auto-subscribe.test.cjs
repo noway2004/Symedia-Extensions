@@ -125,8 +125,36 @@ test("no duplicate after morning success, manual and custom schedule are indepen
     assert.equal(h.http.length, 4);
     assert.equal(metric(h.finish({}, "manual"), "已订阅"), 4);
     const custom = host(2);
-    custom.later();
+    custom.now = Date.parse("2026-12-30T03:00:00Z");
     assert.equal(metric(custom.finish(), "新增订阅"), 2);
+});
+
+const slots = ["00:45", "01:30", "01:45", "02:30", "02:45"];
+test("all five Shanghai retry slots require matching live state, even after a restart", () => {
+    for (const slot of slots) {
+        const h = host();
+        h.now = Date.parse("2026-12-30T" + slot + ":00Z");
+        const old = {signature: "stale", source_key: "youku_tv", item_index: 4};
+        h.kv.set("sync_cursor", old);
+        assert.equal(metric(h.finish(), "自动补跑"), "无待续扫断点");
+        assert.equal(h.http.length, 0);
+        assert.equal(h.kv.get("sync_cursor"), old);
+        assert.equal(h.kv.size, 1);
+        assert.equal(h.notices.length, 0);
+    }
+});
+
+test("successive hard stops resume across scheduled invocations until the final retry", () => {
+    const h = host(26);
+    for (const slot of slots) {
+        h.killAt = h.http.length + 6;
+        assert.throws(() => h.run(), /worker killed/);
+        h.now = Date.parse("2026-12-30T" + slot + ":00Z");
+    }
+    assert.equal(metric(h.finish(), "新增订阅"), 26);
+    assert.equal(h.attempts.length, 26);
+    assert.equal(h.kv.has("sync_cursor"), false);
+    assert.equal(h.notices.length, 1);
 });
 
 test("worker limits, checkpoints, and whole-run totals across all 16 sources", () => {

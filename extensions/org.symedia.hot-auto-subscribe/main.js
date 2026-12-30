@@ -598,7 +598,9 @@ function saveCursor(key, ttl, value) {
     symedia.kv.set({key, value, ttl_seconds: ttl});
 }
 
-function sync(ctx, client, settings, list) {
+const recoveryTimes = new Set(["08:45", "09:30", "09:45", "10:30", "10:45"]);
+
+function sync(ctx, settings) {
     const {input, checkpoint} = ctx;
     const manual = input.action === "subscribe_item";
     const selected = input.source_key ? [input.source_key] : settings.sources ?? Object.keys(charts);
@@ -612,13 +614,11 @@ function sync(ctx, client, settings, list) {
     const resume = saved?.signature === signature && keys.includes(saved.source_key) ? saved : null;
     if (checkpoint && !resume) throw Error("同步配置或断点已改变，请重新执行");
     const live = !manual && !settings.dry_run;
-    // Only pair the two default ticks. A custom 09:30-only schedule must
-    // still work. Expire the marker before the next day.
-    if (!checkpoint && ctx.trigger === "schedule" && !scope && !manual) {
+    // Reserve these slots for an unfinished full run. Do not touch remote
+    // services, create subscriptions or overwrite metrics on an idle tick.
+    if (!checkpoint && ctx.trigger === "schedule" && !scope && !manual && !resume) {
         const clock = formatCST(new Date().toISOString()).slice(6);
-        if (clock === "08:30") {
-            symedia.kv.set({key: "hot_morning_tick", value: true, ttl_seconds: 5400});
-        } else if (clock === "09:30" && !resume && symedia.kv.get("hot_morning_tick")) {
+        if (recoveryTimes.has(clock)) {
             return {metrics: [{label: "自动补跑", value: "无待续扫断点"}], records: [], highlights: []};
         }
     }
@@ -640,6 +640,8 @@ function sync(ctx, client, settings, list) {
         saveCursor(cursorKey, settings.dry_run ? 3600 : 604800, value);
     }
     if (live && !resume && keys.length) persist(0);
+    const list = symedia.kv.get("blocklist") || [];
+    const client = makeClient(settings);
     for (; index < keys.length; index++) {
         const source_key = keys[index];
         const {group, title: source} = manual ? {group: "manual", title: "手动订阅"} : charts[source_key];
@@ -731,12 +733,12 @@ function main(ctx) {
         symedia.kv.delete("hot_last_metrics");
         return {highlights: [], records: []};
     }
-    const list = symedia.kv.get("blocklist") || [];
-    if (input.action === "block_add" || input.action === "block_remove") return updateBlocks(list, input);
+    if (input.action === "block_add" || input.action === "block_remove") {
+        return updateBlocks(symedia.kv.get("blocklist") || [], input);
+    }
     if (input.action && input.action !== "subscribe_item") throw Error("未知操作");
     const settings = symedia.settings.get();
-    const client = makeClient(settings);
-    if (ctx.trigger === "discover") return discover(client, settings, input);
+    if (ctx.trigger === "discover") return discover(makeClient(settings), settings, input);
     settings.dry_run = input.dry_run ?? settings.dry_run;
-    return sync(ctx, client, settings, list);
+    return sync(ctx, settings);
 }
