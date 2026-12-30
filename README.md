@@ -27,8 +27,8 @@
 <!-- STATS_START -->
 | 扩展名 | ID | 最新版本 | 累计安装/下载 | 说明 |
 | :--- | :--- | :---: | :---: | :--- |
-| **热播自动订阅** | `org.symedia.hot-auto-subscribe` | `1.0.5` | **5** 次 | 每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。分段保存进度，最晚 10:45 再次检查断点，最多自动补跑五次。 |
-| **MoviePilot 订阅同步** | `org.symedia.mp-subscribe-sync` | `2.1.3` | **6** 次 | MoviePilot 与 Symedia 双向订阅互通（电影+剧集，只增不删），通过自建服务端点通用适配任意公网/内网 MoviePilot 实例，支持 Emby 查重、缺集续订、新建同步已入库集数与总集数自动纠偏。 |
+| **热播自动订阅** | `org.symedia.hot-auto-subscribe` | `1.0.5` | **9** 次 | 每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。分段保存进度，最晚 10:45 再次检查断点，最多自动补跑五次。 |
+| **MoviePilot 订阅同步** | `org.symedia.mp-subscribe-sync` | `2.1.4` | **6** 次 | MoviePilot 与 Symedia 双向同步电影和剧集，只增不删。支持 Emby 查重和缺集续订。仅对可确认归属的订阅纠偏，慢任务分段续跑。 |
 <!-- STATS_END -->
 
 > 统计数据来自 GitHub Releases 原生资产下载计数（顶部徽标实时更新，表格每天自动刷新，也可在 [Releases 页面](https://github.com/noway2004/Symedia-Extensions/releases/tag/packages) 查看每个版本的实时安装次数）。
