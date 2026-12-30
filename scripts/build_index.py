@@ -7,7 +7,6 @@ Usage:
   python scripts/build_index.py \
       --repo noway2004/Symedia-Extensions \
       --mode release \
-      --release-tag packages \
       --update-stats
 """
 
@@ -122,19 +121,32 @@ def pack_deterministic(ext_dir: str, files: list[str], out_path: str) -> tuple[i
     return len(pkg_bytes), hashlib.sha256(pkg_bytes).hexdigest()
 
 
+def release_tag(ext_id: str, version: str) -> str:
+    return f"{ext_id.removeprefix('org.symedia.')}-v{version}"
+
+
 def fetch_release_download_counts(repo: str) -> dict[str, int]:
     """Sum GitHub Releases asset download_count per extension ID across all releases."""
     counts: dict[str, int] = {}
-    url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "Symedia-Extensions-Builder"}
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            releases = json.loads(resp.read().decode("utf-8", errors="replace"))
-        for rel in releases if isinstance(releases, list) else []:
+        releases = []
+        page = 1
+        while True:
+            req = urllib.request.Request(f"{url}&page={page}", headers=headers)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                batch = json.load(resp)
+            releases.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        for rel in releases:
+            if rel.get("draft"):
+                continue
             for asset in rel.get("assets") or []:
                 aname = str(asset.get("name") or "")
                 if not aname.endswith(".smpkg"):
@@ -147,6 +159,7 @@ def fetch_release_download_counts(repo: str) -> dict[str, int]:
                     counts[ext_id] = counts.get(ext_id, 0) + int(asset.get("download_count") or 0)
     except Exception as exc:
         print(f"[WARN] failed to fetch GitHub Releases stats: {exc}", file=sys.stderr)
+        return {}
     return counts
 
 
@@ -160,13 +173,16 @@ def update_readme_stats(entries: list[dict], counts: dict[str, int]) -> None:
         return
 
     lines = [
-        "| 扩展名 | ID | 最新版本 | 累计安装/下载 | 说明 |",
-        "| :--- | :--- | :---: | :---: | :--- |",
+        "| 扩展 | 最新版本与说明 | 安装包 | 累计下载 |",
+        "| :--- | :--- | :--- | ---: |",
     ]
     for e in entries:
         dl = counts.get(e["id"], 0)
+        url = e["download_url"]
+        page = (url.replace("/releases/download/", "/releases/tag/").rsplit("/", 1)[0]
+                if "/releases/download/" in url else e["homepage"])
         lines.append(
-            f"| **{e['name']}** | `{e['id']}` | `{e['version']}` | **{dl}** 次 | {e.get('description', '')} |"
+            f"| **{e['name']}** | [v{e['version']}]({page}) | [下载 .smpkg]({url}) | {dl} |"
         )
     table_md = "\n".join(lines)
     new_block = f"{start_marker}\n{table_md}\n{end_marker}"
@@ -187,7 +203,6 @@ def main() -> int:
     parser.add_argument("--repo", default="noway2004/Symedia-Extensions", help="GitHub owner/repo")
     parser.add_argument("--branch", default="main", help="Git branch for homepage & raw URLs")
     parser.add_argument("--mode", choices=["release", "raw"], default="release", help="Download URL hosting mode")
-    parser.add_argument("--release-tag", default="packages", help="GitHub Release tag for .smpkg assets")
     parser.add_argument("--update-stats", action="store_true", help="Refresh README.md install counts from GitHub Releases")
     args = parser.parse_args()
 
@@ -215,7 +230,8 @@ def main() -> int:
         expected_pkgs.add(pkg_name)
 
         if args.mode == "release":
-            download_url = f"https://github.com/{args.repo}/releases/download/{args.release_tag}/{pkg_name}"
+            tag = release_tag(ext_id, version)
+            download_url = f"https://github.com/{args.repo}/releases/download/{tag}/{pkg_name}"
         else:
             download_url = f"https://raw.githubusercontent.com/{args.repo}/{args.branch}/dist/{pkg_name}"
 
@@ -259,7 +275,8 @@ def main() -> int:
 
     if args.update_stats:
         counts = fetch_release_download_counts(args.repo)
-        update_readme_stats(entries, counts)
+        if counts:
+            update_readme_stats(entries, counts)
 
     print(f"[DONE] wrote {INDEX_PATH} with {len(entries)} extension(s) (mode={args.mode})")
     return 0

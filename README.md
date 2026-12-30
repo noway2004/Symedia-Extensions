@@ -1,9 +1,9 @@
 # Symedia Extensions 第三方扩展源
 
 ![累计安装下载](https://img.shields.io/github/downloads/noway2004/Symedia-Extensions/total?label=%E7%B4%AF%E8%AE%A1%E5%AE%89%E8%A3%85%E4%B8%8B%E8%BD%BD&color=007AFF)
-![最新发布](https://img.shields.io/github/downloads/noway2004/Symedia-Extensions/packages/total?label=Releases%20%E4%B8%8B%E8%BD%BD&color=2EA043)
+[![查看发布版本](https://img.shields.io/badge/GitHub-Releases-2EA043)](https://github.com/noway2004/Symedia-Extensions/releases)
 
-本仓库托管适用于 **Symedia Go（SDK v2 / `v1.0.60.15-go` 及以上）** 的实用扩展，通过 GitHub Actions 自动执行静态安全审计、打包 `.smpkg` 并发布到 **GitHub Releases**（自带精准下载/安装统计）与 `index.json` 订阅源。
+适用于 **Symedia Go（SDK v2 / `v1.0.60.15-go` 及以上）**。每个插件的每次更新都有独立的发布页。点击下方版本号查看更新说明，或通过原订阅源在线安装。
 
 ---
 
@@ -22,26 +22,28 @@
 
 ---
 
-## 二、已收录扩展与安装统计
+## 二、下载与更新
 
 <!-- STATS_START -->
-| 扩展名 | ID | 最新版本 | 累计安装/下载 | 说明 |
-| :--- | :--- | :---: | :---: | :--- |
-| **热播自动订阅** | `org.symedia.hot-auto-subscribe` | `1.0.5` | **9** 次 | 每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。分段保存进度，最晚 10:45 再次检查断点，最多自动补跑五次。 |
-| **MoviePilot 订阅同步** | `org.symedia.mp-subscribe-sync` | `2.1.4` | **6** 次 | MoviePilot 与 Symedia 双向同步电影和剧集，只增不删。支持 Emby 查重和缺集续订。仅对可确认归属的订阅纠偏，慢任务分段续跑。 |
+| 扩展 | 最新版本与说明 | 安装包 | 累计下载 |
+| :--- | :--- | :--- | ---: |
+| **热播自动订阅** | [v1.0.5](https://github.com/noway2004/Symedia-Extensions/releases/tag/hot-auto-subscribe-v1.0.5) | [下载 .smpkg](https://github.com/noway2004/Symedia-Extensions/releases/download/hot-auto-subscribe-v1.0.5/org.symedia.hot-auto-subscribe-1.0.5.smpkg) | 9 |
+| **MoviePilot 订阅同步** | [v2.1.4](https://github.com/noway2004/Symedia-Extensions/releases/tag/mp-subscribe-sync-v2.1.4) | [下载 .smpkg](https://github.com/noway2004/Symedia-Extensions/releases/download/mp-subscribe-sync-v2.1.4/org.symedia.mp-subscribe-sync-2.1.4.smpkg) | 6 |
 <!-- STATS_END -->
 
-> 统计数据来自 GitHub Releases 原生资产下载计数（顶部徽标实时更新，表格每天自动刷新，也可在 [Releases 页面](https://github.com/noway2004/Symedia-Extensions/releases/tag/packages) 查看每个版本的实时安装次数）。
+查看[所有版本](https://github.com/noway2004/Symedia-Extensions/releases) · [更新记录](CHANGELOG.md)
+
+下载次数每天汇总 GitHub Releases 的安装包下载记录，包含历史链接的下载量，可能包含重复下载。
 
 ---
 
-## 三、热播自动订阅 1.0.5
+## 三、热播自动订阅
 
 每天北京时间 **08:30** 开始扫描。**08:45、09:30、09:45、10:30、10:45** 只续扫未完成的任务，正常完成后跳过其余补跑。使用自定义定时时，请把主扫描安排在这五个保留时间之外。手动同步不受时间限制。
 
 查看[更新说明、升级验证和回退步骤](CHANGELOG.md)。后续每次功能或配置变更均在此文件登记。
 
-## 四、MoviePilot 订阅同步 2.1.4
+## 四、MoviePilot 订阅同步
 
 本版在总集数纠偏前检查订阅归属。手工创建、由其他扩展管理或归属不明的订阅会在出现集数差异时列为「待核对」。慢任务分段执行，预览与正式同步使用独立断点。默认仍为每小时整点双向同步。详见[更新与回退说明](CHANGELOG.md)。
 
@@ -56,5 +58,6 @@
 
 ## 五、维护与新增扩展（自动构建）
 
-1. 在 `extensions/<扩展ID>/` 下放入或更新扩展源文件（发新版本请递增 `manifest.json` 的 `version`，历史版本资产下载计数会自动保留累计）；
-2. 推送到 `main` 分支后，GitHub Actions 会自动审计打包、上传新 `.smpkg` 至 GitHub Release `packages`、更新 `index.json` 并刷新安装统计。
+1. 更新 `extensions/<扩展ID>/` 内的源码，递增 `manifest.json` 的版本号。
+2. 在 `releases/<插件短名>-v<版本号>.md` 写本次说明，短名去掉 `org.symedia.` 前缀。示例见 [MoviePilot 订阅同步 v2.1.4](releases/mp-subscribe-sync-v2.1.4.md)。同步记录到 [CHANGELOG.md](CHANGELOG.md)。
+3. 推送到 `main` 后，GitHub Actions 运行测试、审计和打包，为新版本创建独立标签和发布页。确认安装包的 SHA-256 后更新订阅索引和首页。已发布的同版本安装包不会被覆盖。

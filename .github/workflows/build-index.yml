@@ -6,6 +6,8 @@ on:
     paths:
       - "extensions/**"
       - "scripts/build_index.py"
+      - "scripts/publish_releases.py"
+      - "releases/**"
       - ".github/workflows/build-index.yml"
   schedule:
     # Daily at 04:00 Asia/Shanghai to refresh download statistics in README.md
@@ -15,12 +17,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: symedia-packages
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_TAG: packages
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,29 +43,17 @@ jobs:
       - name: Test subscription sync, checkpoints and recovery
         run: node --test tests/*.test.cjs
 
-      - name: Audit, pack .smpkg, and generate index.json
-        run: python3 scripts/build_index.py --repo "${{ github.repository }}" --mode release --release-tag "${RELEASE_TAG}"
+      - name: Test versioned release publication
+        run: python3 -m unittest discover -s tests
 
-      - name: Ensure rolling Release exists and upload new .smpkg assets
-        run: |
-          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release create "${RELEASE_TAG}" \
-              --title "Symedia Extensions Packages" \
-              --notes "自动构建发布的 Symedia SDK v2 扩展安装包（保留历史版本资产以累计下载安装统计）。"
-          fi
-          EXISTING=$(gh release view "${RELEASE_TAG}" --json assets --jq '.assets[].name' || true)
-          for pkg in dist/*.smpkg; do
-            name=$(basename "$pkg")
-            if echo "$EXISTING" | grep -Fxq "$name"; then
-              echo "[KEEP] asset already published (preserving download_count): $name"
-            else
-              echo "[UPLOAD] publishing new release asset: $name"
-              gh release upload "${RELEASE_TAG}" "$pkg"
-            fi
-          done
+      - name: Audit, pack .smpkg, and generate index.json
+        run: python3 scripts/build_index.py --repo "${{ github.repository }}" --mode release
+
+      - name: Publish and verify individual releases
+        run: python3 scripts/publish_releases.py --repo "${{ github.repository }}"
 
       - name: Refresh download statistics in README.md
-        run: python3 scripts/build_index.py --repo "${{ github.repository }}" --mode release --release-tag "${RELEASE_TAG}" --update-stats
+        run: python3 scripts/build_index.py --repo "${{ github.repository }}" --mode release --update-stats
 
       - name: Commit updated dist, index.json, and README stats
         run: |

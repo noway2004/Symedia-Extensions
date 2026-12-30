@@ -2,6 +2,20 @@
 
 按版本倒序记录代码、配置、发布流程及验证方式。部署日志、实例信息和凭据不写入公开仓库。
 
+## 2026-12-30 · 每个插件版本独立发布
+
+已将热播自动订阅的 5 个版本、MoviePilot 订阅同步的 6 个版本拆为 [11 个独立发布页](https://github.com/noway2004/Symedia-Extensions/releases)。每页都有该版说明、对应源码标签和一个 `.smpkg`。页面中的原发布日按北京时间标注。GitHub 显示的发布操作时间是本次迁移时间。
+
+| 位置 | 调整 |
+| --- | --- |
+| `releases/` | 每版单独保存一份 Markdown，历史安装包与原发布记录逐一核对 SHA-256。 |
+| `scripts/publish_releases.py`、发布工作流 | 创建带插件短名和版本号的标签，按版本单独发布。已有版本校验通过后跳过，校验冲突时停止。 |
+| `scripts/build_index.py`、`index.json` | 订阅源地址不变。每个插件的下载链接指向自己的发布页资产，版本和包内容不变。分页汇总下载次数，保留历史统计。 |
+| `README.md` | 首页分列插件、版本说明、安装包和下载次数。更新维护步骤及回退链接。 |
+| `tests/test_releases.py` | 模拟新版本发布、重复执行、校验冲突和缺少说明。 |
+
+旧 `packages` 页面仅用于兼容存量链接。无需重新安装 NAS 上的插件。若要回退下载方式，可恢复迁移前索引中的归档链接。独立发布页不需要删除。
+
 ## 2026-12-30 · MoviePilot 订阅同步 2.1.4
 
 ### 修改原因
@@ -23,7 +37,7 @@ Symedia 允许扩展读取某条订阅时，仍可能禁止更新该条订阅。
 - 升级后核对原有权限、端点和订阅目标，再使用「预览同步」查看「纠偏待核对」。没有改动权限或接管订阅的需要。若确认某项总集数确实需要调整，可直接在该订阅的管理页面修改。
 - 「重置断点缓存」会同时清除未确认标记、反向去重记录和上次结果。保留建单归属记录。请勿仅为了清理历史红色日志而重置。
 - 分段可降低超时概率，无法阻止宿主强制结束任务。异常退出后的下一次整点同步会重新比对两侧。宿主的历史错误仍会保留。
-- 测试命令为 `node --test tests/*.test.cjs`。如需回退，在治理面板选择 2.1.3 或获取[历史安装包](https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.mp-subscribe-sync-2.1.3.smpkg)，核对审批和定时。回退可能再次遇到跨来源更新拒绝。
+- 测试命令为 `node --test tests/*.test.cjs`。如需回退，在治理面板选择 2.1.3 或获取[历史安装包](https://github.com/noway2004/Symedia-Extensions/releases/download/mp-subscribe-sync-v2.1.3/org.symedia.mp-subscribe-sync-2.1.3.smpkg)，核对审批和定时。回退可能再次遇到跨来源更新拒绝。
 
 ## 2026-12-30 · 热播自动订阅 1.0.5
 
@@ -38,7 +52,7 @@ Symedia 允许扩展读取某条订阅时，仍可能禁止更新该条订阅。
 
 **自定义定时注意事项**　以上五个时间专用于全榜续扫。若原来自定义的主扫描恰好落在其中，请换到其他分钟。若 08:30 未执行且没有断点，补跑时段不会新开扫描。可以手动点击「同步榜单」。已进入的分段任务仍由宿主继续执行。
 
-**验证与回退**　升级后核对调度、权限和「查看历史」中的上次完成时间。没有新增权限、榜单或筛选配置。宿主审计超时仍可能发生，不能保证每次补跑都完成。可通过治理面板回退到 [1.0.4](https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.hot-auto-subscribe-1.0.4.smpkg)，再核对原有调度。两版共用同一断点格式。
+**验证与回退**　升级后核对调度、权限和「查看历史」中的上次完成时间。没有新增权限、榜单或筛选配置。宿主审计超时仍可能发生，不能保证每次补跑都完成。可通过治理面板回退到 [1.0.4](https://github.com/noway2004/Symedia-Extensions/releases/download/hot-auto-subscribe-v1.0.4/org.symedia.hot-auto-subscribe-1.0.4.smpkg)，再核对原有调度。两版共用同一断点格式。
 
 ## 2026-12-30 · 热播自动订阅 1.0.4
 
@@ -54,7 +68,7 @@ Symedia 允许扩展读取某条订阅时，仍可能禁止更新该条订阅。
 | `extensions/org.symedia.hot-auto-subscribe/manifest.json` | 升级至 1.0.4，更新市场说明。默认 Cron 改为 `30 8,9 * * *`，时区为上海。保留原有权限、16 个榜单和筛选设置。 |
 | `tests/hot-auto-subscribe.test.cjs`、`.github/workflows/build-index.yml` | 发布前用 Node 内置测试模拟任务中断、回执丢失、跨段计数、补跑、预览、旧版断点和配额耗尽。 |
 | `README.md`、`CHANGELOG.md` | 增加升级说明、使用限制、验证和回退步骤。 |
-| `dist/`、`index.json` | 发布工作流生成安装包、文件大小及 SHA-256，更新扩展源和下载统计。旧安装包仍在 GitHub Releases 的 packages 下。 |
+| `dist/`、`index.json` | 发布工作流生成安装包、文件大小及 SHA-256，更新扩展源和下载统计。旧安装包可通过各版本发布页下载。 |
 
 ### 调度与恢复
 
@@ -67,4 +81,4 @@ Symedia 允许扩展读取某条订阅时，仍可能禁止更新该条订阅。
 1. 同步扩展源，升级「热播自动订阅」，核对版本、启用状态、订阅目标和原有授权。没有新增权限。
 2. 「预览订阅」用于检查筛选。正式运行后在「查看历史」核对上次完成时间、处理数量和失败项。预览不会清除正式断点。
 3. 开发者可运行 `node --test tests/hot-auto-subscribe.test.cjs` 和 `python3 scripts/build_index.py --mode release`。以发布工作流生成的安装包及索引校验值为准。
-4. 如需回退，先保留配置，在扩展治理面板回退至 1.0.3 并核对原定时。也可从 [历史安装包](https://github.com/noway2004/Symedia-Extensions/releases/download/packages/org.symedia.hot-auto-subscribe-1.0.3.smpkg) 获取旧版。回退不撤销已创建的订阅。
+4. 如需回退，先保留配置，在扩展治理面板回退至 1.0.3 并核对原定时。也可从 [历史安装包](https://github.com/noway2004/Symedia-Extensions/releases/download/hot-auto-subscribe-v1.0.3/org.symedia.hot-auto-subscribe-1.0.3.smpkg) 获取旧版。回退不撤销已创建的订阅。
