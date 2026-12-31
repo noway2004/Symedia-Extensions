@@ -1,8 +1,8 @@
 {
   "id": "org.symedia.mp-subscribe-sync",
   "name": "MoviePilot 订阅同步",
-  "description": "MoviePilot 与 Symedia 双向同步电影和剧集，只增不删。支持 Emby 查重和缺集续订。优先上调已管理剧集总集数，支持待定订阅纠偏，慢任务分段续跑。",
-  "version": "2.1.5",
+  "description": "双向同步电影和剧集，只增不删。单独列出已齐集、等待 MP 洗版归档的剧集，缺集续订，保存上次同步结果，慢任务分段续跑。",
+  "version": "2.1.6",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": [
@@ -281,6 +281,20 @@
         "source": "metrics"
       },
       {
+        "id": "completed",
+        "type": "table",
+        "title": "订阅完成 · 集数完整，跳过同步到 Symedia",
+        "empty_text": "暂无等待 MP 洗版归档的剧集",
+        "source": "completed",
+        "fields": [
+          {"key": "title", "label": "剧名"},
+          {"key": "season", "label": "季"},
+          {"key": "ep_info", "label": "集数"},
+          {"key": "tmdb_id", "label": "TMDB ID"},
+          {"key": "reason", "label": "处理结果"}
+        ]
+      },
+      {
         "id": "highlights",
         "type": "table",
         "title": "重点记录（新增 / 纠偏 / 待核对 / 预览 / 失败）",
@@ -411,6 +425,7 @@
         "title": "同步结果",
         "view_ids": [
           "metrics",
+          "completed",
           "highlights"
         ],
         "action_ids": [

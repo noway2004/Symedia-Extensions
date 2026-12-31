@@ -3,7 +3,7 @@ const EXTENSION_ID = "org.symedia.mp-subscribe-sync";
 const CURSOR_KEY = "mp_sync_cursor_v5";
 const OWNED_KEY = "mp_created_tv_v1";
 const UPDATE_GUARD = "mp_update_guard_v1";
-const SLICE_MS = 18000;
+const SLICE_MS = 6000;
 const FINISH_MS = 10000;
 const PUSHED_MP_KEY = "mp_pushed_keys_v1";
 const LAST_RESULT_KEY = "mp_last_result_v1";
@@ -85,12 +85,23 @@ function beforeSymediaWrite() {
 
 function buildMpResultView(metrics, records) {
     const list = Array.isArray(records) ? records : [];
+    const completed = list.filter(r => r && r.direction === "MP→SM" && r.type_label === "剧集" &&
+        (r.completed === true || (r.reason === "Emby 已完整入库，跳过" &&
+        /共[1-9]\d*集/.test(r.ep_info) && /洗版$/.test(r.ep_info)))).map(r => ({
+        ...r, ep_info: (asStr(r.ep_info).match(/共\d+集/) || ["集数完整"])[0] + " · 已齐集",
+        reason: r.completed ? r.reason : "订阅完成，Emby 集数完整，跳过同步到 Symedia，等待 MP 洗版归档"
+    }));
+    const summary = Array.isArray(metrics) ? metrics.slice() : [];
+    if (!summary.some(m => m.label === "齐集跳过 · 待 MP 归档")) {
+        summary.push({label:"齐集跳过 · 待 MP 归档",value:completed.length});
+    }
     const highlights = list.filter(r => {
         const rs = asStr(r && r.reason);
         return /已同步|已反向同步|已对齐|预览|失败|拒绝|待核对/.test(rs);
     }).slice(0, 30);
     return {
-        metrics: Array.isArray(metrics) ? metrics : [],
+        metrics: summary,
+        completed,
         highlights,
         records: list.slice(0, 50)
     };
@@ -416,6 +427,9 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned
     const mpAllKeys = new Set();
     const tasks = [];
     const seenMp = new Set();
+    const missingKeys = new Set(mpRaw.filter(x => x && normalizeMediaType(x.type) === "tv" &&
+        allowStates.has(asStr(x.state || "R").toUpperCase()) && asStr(x.lack_episode) !== "0")
+        .map(x => `tv:${asInt(x.tmdbid,0)}:${Math.max(1,asInt(x.season,1))}`));
     const pairs = new Map();
 
     for (let i = 0; i < mpRaw.length; i++) {
@@ -483,13 +497,19 @@ function buildWorkQueue(mpRaw, symRaw, settings, stats, records, pushedMp, owned
             }
             continue;
         }
-        if (seenMp.has(key)) continue;
-        seenMp.add(key);
-
         if (type === "tv" && skipZeroLackTv && lackEp === 0) {
             stats.filtered += 1;
+            if (bestVersion && totalEp >= startEp && !seenMp.has(key) && !missingKeys.has(key)) {
+                seenMp.add(key);
+                stats.completed = (stats.completed || 0) + 1;
+                pushRecord(records, {direction:"MP→SM", type_label:"剧集", title, year:yearNum || "",
+                    season:`S${season}`, tmdb_id:tmdbId, ep_info:`共${totalEp}集 · 洗版`, completed:true,
+                    reason:"订阅完成，MP 缺集为 0，跳过同步到 Symedia，等待 MP 洗版归档"});
+            }
             continue;
         }
+        if (seenMp.has(key)) continue;
+        seenMp.add(key);
         if (type === "movie" && onlyBestMovies && !bestVersion) {
             stats.filtered += 1;
             continue;
@@ -620,7 +640,7 @@ function inspectEmby(serverId, type, tmdbId, season, totalEp, startEp) {
     if (existing.size === 0) {
         return { complete: false, firstMissing: startEp, existingCount: 0 };
     }
-    if (totalEp > 0) {
+    if (totalEp > 0 && totalEp >= startEp) {
         let firstMissing = 0;
         for (let e = startEp; e <= totalEp; e++) {
             if (!existing.has(e)) {
@@ -665,7 +685,7 @@ function saveCursorSafe(state, key) {
         created_sm: state.created_sm.slice(0, 60),
         created_mp: state.created_mp.slice(0, 60),
         updated_ep: state.updated_ep.slice(0, 40),
-        records: state.records.slice(0, 80),
+        records: state.records.slice(0, MAX_RECORDS),
         dry_run: state.dry_run,
         mp_total: state.mp_total,
         sym_total: state.sym_total
@@ -746,6 +766,7 @@ function buildMetrics(state, scanned, extraNote) {
         { label: "预览命中", value: s.dry_run || 0 },
         { label: "两侧已同步", value: s.already_synced || 0 },
         { label: "Emby 已入库", value: s.emby_exists || 0 },
+        { label: "齐集跳过 · 待 MP 归档", value: s.completed || 0 },
         { label: "已过滤 / 缺ID", value: `${s.filtered || 0} / ${s.unrecognized || 0}` },
         { label: "失败", value: s.failed || 0 }
     ];
@@ -760,7 +781,8 @@ function main(ctx) {
     cachedBudget = null;
     budgetDeadline = 0;
     localCallsSinceBudget = 0;
-    const sliceEnd = Date.now() + SLICE_MS;
+    const started = Date.now();
+    const sliceEnd = started + SLICE_MS;
     const input = (ctx && ctx.input) || {};
     const trigger = (ctx && ctx.trigger) || "manual";
 
@@ -792,7 +814,7 @@ function main(ctx) {
 
     const settings = symedia.settings.get() || {};
     const checkpoint = ctx && ctx.checkpoint;
-    const isContinuation = Boolean(checkpoint) || trigger === "continuation";
+    const isContinuation = !checkpoint?.state?.retryLoad && (Boolean(checkpoint) || trigger === "continuation");
 
     const dryRun = input.dry_run === true || Boolean(settings.dry_run) || Boolean(checkpoint?.state?.preview);
     const run = checkpoint?.state?.task || ctx?.task_id || "mp-sync";
@@ -827,8 +849,16 @@ function main(ctx) {
     let pushedMpDirty = false;
 
     if (!state) {
-        const mpRaw = fetchMpSubscribes(settings);
-        const symRaw = listAllSymediaSubscribes();
+        let mpRaw, symRaw;
+        try {
+            mpRaw = fetchMpSubscribes(settings);
+            symRaw = listAllSymediaSubscribes();
+        } catch (err) {
+            if (err !== PAUSE_SIGNAL) throw err;
+            if (checkpoint?.state?.retryLoad) throw Error("连续两段读取订阅超时，已保留上次结果，下轮重试");
+            return symedia.runtime.checkpoint({cursor:"reload",state:{task:run,preview:dryRun,retryLoad:true},
+                progress:{processed:0,total:0,succeeded:0,failed:0},continue:true});
+        }
         const stats = {
             created_sm: 0,
             created_mp: 0,
@@ -878,7 +908,7 @@ function main(ctx) {
         const dirLabel = task.op === "sm" ? "SM→MP" : (task.op === "u" ? "集数纠偏" : "MP→SM");
 
         try {
-            if (index > firstIndex && Date.now() >= sliceEnd) throw PAUSE_SIGNAL;
+            if ((index > firstIndex || !isContinuation) && Date.now() >= sliceEnd) throw PAUSE_SIGNAL;
             if (task.op === "u") {
                 if (isContinuation && !refreshed) {
                     const current = buildWorkQueue(fetchMpSubscribes(settings), listAllSymediaSubscribes(),
@@ -944,6 +974,8 @@ function main(ctx) {
                     const embyInfo = inspectEmby(embyServerId, type, task.id, season, task.te, resolvedStartEp);
                     if (skipInEmby && embyInfo.complete) {
                         stats.emby_exists += 1;
+                        const done = type === "tv" && task.bv && task.te >= resolvedStartEp;
+                        if (done) stats.completed = (stats.completed || 0) + 1;
                         pushRecord(records, {
                             direction: dirLabel,
                             type_label: typeLabel,
@@ -952,7 +984,8 @@ function main(ctx) {
                             season: type === "tv" ? `S${season}` : "-",
                             ep_info: formatEpInfo(task, resolvedStartEp),
                             tmdb_id: task.id,
-                            reason: "Emby 已完整入库，跳过"
+                            completed: Boolean(done),
+                            reason: done ? "订阅完成，Emby 集数完整，跳过同步到 Symedia，等待 MP 洗版归档" : "Emby 已完整入库，跳过"
                         });
                         continue;
                     }
@@ -1191,8 +1224,7 @@ function main(ctx) {
         });
         return {
             ...cpRes,
-            metrics: buildMetrics(state, index, "分片续跑中…"),
-            records
+            ...buildMpResultView(buildMetrics(state, index, "分片续跑中…"), records)
         };
     }
 

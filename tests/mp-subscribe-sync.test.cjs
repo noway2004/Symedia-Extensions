@@ -44,19 +44,47 @@ function host() {
                 return {created:true,id:"sm-"+req.tmdb_id};
             }
         },
-        emby:{exists(){h.now+=h.embyDelay||0;return {exists:false};}},
+        emby:{exists(){h.now+=h.embyDelay||0;return {exists:false};},
+            find:()=>[{id:1}],episodes:()=>Array.from({length:h.eps||0},(_,i)=>({season:1,episode:i+1}))},
         notify:{send:m=>h.notifications.push(m)}
     };
-    h.run=(checkpoint,preview=false)=>{
+    h.run=(checkpoint,preview=false,history=false)=>{
         h.now=0;
         const env={symedia:sdk,Date:Clock};
         vm.runInNewContext(source,env);
         return copy(env.main({task_id:"job",trigger:checkpoint?"continuation":"schedule",
-            input:preview?{dry_run:true}:{},checkpoint}));
+            input:history?{action:"view_history"}:preview?{dry_run:true}:{},checkpoint}));
     };
     return h;
 }
 
+test("complete MP and Emby wash rows persist, a gap still creates",()=>{
+    const h=host();
+    Object.assign(h.settings,{emby_server_id:"test",skip_in_emby:true,continue_from_emby:true});
+    h.eps=20;
+    h.mp=[{...mp(1),lack_episode:0,best_version:true},{...mp(2),best_version:true},
+        {...mp(3),best_version:true,total_episode:21},mp(4)];
+    const result=h.run();
+    assert.equal(metric(result,"齐集跳过 · 待 MP 归档"),2);
+    assert.deepEqual(result.completed.map(x=>x.tmdb_id).sort(),[1,2]);
+    assert.deepEqual(h.creates.map(x=>x.tmdb_id),[3]);
+    assert.deepEqual(h.run(null,false,true).completed,result.completed);
+});
+test("duplicate complete row does not hide an incomplete row",()=>{
+    const h=host(); h.mp=[{...mp(5),best_version:true,lack_episode:0},mp(5)];
+    assert.equal(h.run().completed.length,0);assert.equal(h.creates.length,1);
+});
+test("history upgrades old rows without counting reverse or ordinary",()=>{
+    const h=host(),r={direction:"MP→SM",type_label:"剧集",ep_info:"共24集 · 缺4 · 洗版",reason:"Emby 已完整入库，跳过"};
+    h.kv.set("mp_last_result_v1",{records:[r,{...r,direction:"SM→MP"},{...r,ep_info:"普通"}]});
+    assert.equal(h.run(null,false,true).completed.length,1);
+});
+test("short budget in list read yields and preview remains isolated",()=>{
+    const h=host();h.limit=12000;h.mp=[mp(1)];
+    const cp=h.run(undefined,true).checkpoint;
+    assert.ok(cp.state.retryLoad);h.limit=60000;
+    assert.equal(metric(h.run(cp),"预览命中"),1);assert.equal(h.creates.length,0);
+});
 test("foreign, unknown, adopted and paused ownership are never updated, rest still runs",()=>{
     const h=host();
     h.mp=[1,2,3,4,5,6,7].map(mp);
