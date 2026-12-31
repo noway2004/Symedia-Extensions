@@ -1,15 +1,15 @@
 {
-  "generated_at": "2026-12-30T07:56:12Z",
+  "generated_at": "2026-12-31T01:18:49Z",
   "entries": [
     {
       "id": "org.symedia.hot-auto-subscribe",
-      "version": "1.0.5",
+      "version": "1.0.6",
       "sdk_version": "2",
       "name": "热播自动订阅",
-      "description": "每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。分段保存进度，最晚 10:45 再次检查断点，最多自动补跑五次。",
-      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/hot-auto-subscribe-v1.0.5/org.symedia.hot-auto-subscribe-1.0.5.smpkg",
-      "size": 13983,
-      "sha256": "4d1783a8d4d53fdbd7d04e4d1e89c3e1ed4b2838ac588c8f9157df205541133e",
+      "description": "每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。优先复用宿主剧集详情，分段续跑，保留最近 500 条处理记录。",
+      "download_url": "https://github.com/noway2004/Symedia-Extensions/releases/download/hot-auto-subscribe-v1.0.6/org.symedia.hot-auto-subscribe-1.0.6.smpkg",
+      "size": 15542,
+      "sha256": "cc276e63b0cddc869d49da33b83acbdc28e8ca9c17a638cf10d17e5d3555f396",
       "homepage": "https://github.com/noway2004/Symedia-Extensions/tree/main/extensions/org.symedia.hot-auto-subscribe"
     },
     {
