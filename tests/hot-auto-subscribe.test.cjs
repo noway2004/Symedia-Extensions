@@ -46,7 +46,10 @@ function host(n = 24) {
             }
             return {status: 200, body: {seasons: [{season_number: 1, episode_count: 12}]}};
         }},
-        tmdb: {detail() { if (h.terminated) throw Error("worker killed"); }},
+        tmdb: {detail({id}) {
+            if (h.terminated) throw Error("worker killed");
+            return h.native?.(id);
+        },season({season}) {h.season=season;return {episode_count:24};}},
         subscriptions: {
             exists({tmdb_id}) { return {exists: h.existing || created.has(tmdb_id)}; },
             create(req) {
@@ -90,7 +93,7 @@ test("hard HTTP audit stop, then catch up from last durable position", () => {
     const result = h.finish();
     assert.equal(metric(result, "扫描条目"), 24);
     assert.equal(metric(result, "已订阅"), 24);
-    assert.equal(h.kv.get("hot_history").length, 24);
+    assert.equal(h.kv.get("hot_history_v2").length, 24);
     assert.equal(h.kv.has("sync_cursor"), false);
     assert.equal(h.http.length, 27);
 });
@@ -177,18 +180,19 @@ test("worker limits, checkpoints, and whole-run totals across all 16 sources", (
     assert.equal(h.kv.has("sync_cursor"), false);
 });
 
-test("soft time limit yields between items and reserves six seconds for finalization", () => {
+test("soft time limit yields between items and reserves ten seconds for finalization", () => {
     const h = host(8);
     h.delay = 6100;
     h.ms = 16500;
     const first = h.run();
     assert.equal(first.checkpoint.continue, true);
-    assert.equal(h.http[0], 10500);
-    assert.equal(h.http[1], 4400);
+    assert.deepEqual(h.http, [6500]);
     h.ms = 60000;
     const second = h.run(first.checkpoint);
-    assert.equal(second.checkpoint.progress.processed, 5);
-    assert.equal(metric(h.run(second.checkpoint), "扫描条目"), 8);
+    assert.equal(second.checkpoint.progress.processed, 4);
+    const third = h.run(second.checkpoint);
+    assert.equal(third.checkpoint.progress.processed, 7);
+    assert.equal(metric(h.run(third.checkpoint), "扫描条目"), 8);
 });
 
 test("preview keeps live history and recovery cursor intact", () => {
@@ -237,4 +241,84 @@ test("oversized chart is refetched, changed ordering does not skip a new first i
     h.finish();
     assert.equal(h.created.size, 21);
     assert.equal(h.attempts.length, 21);
+});
+
+test("typed TV metadata and season reads avoid per-title HTTP, including repeated explicit seasons",()=>{
+    const h=host(2);
+    h.items.push({...h.items[0],season:3});
+    const detail=[];
+    h.native=id=>{detail.push(id);return {name:"剧"+id,number_of_seasons:3};};
+    const r=h.finish();
+    assert.deepEqual(detail,[1,2]);
+    assert.equal(h.http.length,0);
+    assert.equal(h.season,3);
+    assert.equal(metric(r,"重复"),1);
+    assert.equal(h.attempts.length,2);
+    assert.equal(h.attempts[0],"hot:tv:1:s3");
+});
+
+test("incomplete native detail does not silently select season one",()=>{
+    const h=host(3);
+    let n=0;
+    h.native=()=>{n++;return {title:"No season fields"};};
+    h.finish();
+    assert.equal(n,1);
+    assert.equal(h.http.length,3);
+});
+
+function historyHost(){
+    const kv=new Map();
+    const ctx={symedia:{kv:{get:k=>copy(kv.get(k)),delete:k=>kv.delete(k),set({key,value}){
+        assert.ok(Buffer.byteLength(JSON.stringify(value))<56*1024);
+        if(ctx.fail && key==="hot_history_v2")throw Error("interrupted");
+        kv.set(key,copy(value));
+    }},util:{sha256:s=>require("node:crypto").createHash("sha256").update(s).digest("hex")}}};
+    vm.runInNewContext(src,ctx);return {kv,ctx};
+}
+
+test("history includes early subscriptions and retains 500 rows across small batches with five-row pages",()=>{
+    const {kv,ctx}=historyHost();
+    const rows=Array.from({length:527},(_,i)=>({title:"剧名"+i,tmdb_id:i,time:new Date(i*1000).toISOString(),
+        reason:"订阅".repeat(90),status:i>=27&&i<32?"subscribed":"filtered",poster:"x".repeat(2500)}));
+    kv.set("hot_history",rows.slice(0,172).reverse());
+    assert.equal(ctx.viewHistory({page_size:5}).history.records,172);
+    assert.equal(kv.size,1);
+    for(let i=172;i<527;i+=7)ctx.saveHistory(rows.slice(i,i+7));
+    assert.equal(ctx.loadHistory().length,500);
+    assert.ok(kv.get("hot_history_v2").parts.length<=11);
+    assert.equal(ctx.viewHistory({page_size:5}).highlights.length,5);
+    const ids=[];
+    for(let page=1;page<=100;page++){
+        const result=ctx.main({input:{action:"view_history",page_size:5,history_page:page}});
+        assert.equal(result.records.length,5);
+        ids.push(...result.records.map(r=>r.tmdb_id));
+    }
+    assert.deepEqual(ids,rows.slice(-500).reverse().map(r=>r.tmdb_id));
+    assert.equal(ctx.viewHistory({page_size:5,history_page:200}).history.history_page,100);
+    ctx.clearHistory();
+    assert.equal(kv.size,0);
+});
+
+test("failed index switch and replay preserve the last committed history",()=>{
+    const {ctx}=historyHost();
+    ctx.saveHistory(rows(63));
+    ctx.fail=true;
+    assert.throws(()=>ctx.saveHistory([{title:"new"}]),/interrupted/);
+    assert.equal(ctx.loadHistory().length,63);
+    ctx.fail=false;
+    ctx.saveHistory([{title:"new"}]);ctx.saveHistory([{title:"new"}]);
+    assert.equal(ctx.loadHistory().length,64);
+});
+
+test("highlights use only the most recent completed scan and survive later segments",()=>{
+    const {kv,ctx}=historyHost();
+    const metrics=[{label:"新增订阅",value:5}];
+    kv.set("hot_last_metrics",{metrics,started_at:"2026-12-31T00:30:00Z",finished_at:"2026-12-31T00:45:00Z"});
+    ctx.saveHistory([{time:"2026-12-30T01:00:00Z",status:"subscribed"}]);
+    ctx.saveHistory(rows(5).map(r=>({...r,time:"2026-12-31T00:31:00Z",status:"subscribed"})));
+    ctx.saveHistory(rows(227).map(r=>({...r,time:"2026-12-31T00:44:00Z",status:"filtered"})));
+    const view=ctx.viewHistory({page_size:5});
+    assert.equal(view.highlights.length,5);
+    assert.equal(view.history.highlights,5);
+    assert.equal(view.records.length,5);
 });

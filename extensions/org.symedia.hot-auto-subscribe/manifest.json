@@ -1,8 +1,8 @@
 {
   "id": "org.symedia.hot-auto-subscribe",
   "name": "热播自动订阅",
-  "description": "每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。分段保存进度，最晚 10:45 再次检查断点，最多自动补跑五次。",
-  "version": "1.0.5",
+  "description": "每天 08:30 扫描六个平台的热播榜，按季检查 Emby 库存。优先复用宿主剧集详情，分段续跑，保留最近 500 条处理记录。",
+  "version": "1.0.6",
   "sdk_version": "2",
   "settings_schema_version": 1,
   "required_features": ["http.credential_proxy", "media.resolve", "runtime.budget", "runtime.checkpoint", "jobs.runtime"],
@@ -98,7 +98,7 @@
     "actions": [
       {"id": "run", "label": "同步榜单", "action": "run", "variant": "primary"},
       {"id": "preview", "label": "预览订阅", "action": "run", "input": {"dry_run": true}},
-      {"id": "history", "label": "查看历史", "action": "run", "input": {"action": "view_history"}},
+      {"id": "history", "label": "刷新历史", "action": "run", "input": {"action": "view_history"}},
       {"id": "clear", "label": "清空历史", "action": "run", "variant": "danger", "confirm_text": "清空全部热播订阅历史？", "input": {"action": "clear_history"}}
     ],
     "views": [
@@ -107,7 +107,7 @@
         {"key": "source", "label": "榜单"}, {"key": "title", "label": "片名"}, {"key": "year", "label": "年份"},
         {"key": "season", "label": "季"}, {"key": "vote", "label": "评分"}, {"key": "tmdb_id", "label": "TMDB ID"}, {"key": "reason", "label": "处理结果"}
       ]},
-      {"id": "records", "type": "table", "title": "最近处理明细（最多 50 条）", "source": "records", "fields": [
+      {"id": "records", "type": "table", "title": "最近处理明细（保留 500 条）", "source": "records", "fields": [
         {"key": "source", "label": "榜单"}, {"key": "title", "label": "片名"}, {"key": "year", "label": "年份"},
         {"key": "season", "label": "季"}, {"key": "vote", "label": "评分"}, {"key": "tmdb_id", "label": "TMDB ID"}, {"key": "reason", "label": "处理结果"}
       ]}
