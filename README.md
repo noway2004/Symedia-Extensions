@@ -27,8 +27,8 @@
 <!-- STATS_START -->
 | 扩展 | 最新版本与说明 | 安装包 | 累计下载 |
 | :--- | :--- | :--- | ---: |
-| **热播自动订阅** | [v1.0.6](https://github.com/noway2004/Symedia-Extensions/releases/tag/hot-auto-subscribe-v1.0.6) | [下载 .smpkg](https://github.com/noway2004/Symedia-Extensions/releases/download/hot-auto-subscribe-v1.0.6/org.symedia.hot-auto-subscribe-1.0.6.smpkg) | 14 |
-| **MoviePilot 订阅同步** | [v2.1.5](https://github.com/noway2004/Symedia-Extensions/releases/tag/mp-subscribe-sync-v2.1.5) | [下载 .smpkg](https://github.com/noway2004/Symedia-Extensions/releases/download/mp-subscribe-sync-v2.1.5/org.symedia.mp-subscribe-sync-2.1.5.smpkg) | 19 |
+| **热播自动订阅** | [v1.0.6](https://github.com/noway2004/Symedia-Extensions/releases/tag/hot-auto-subscribe-v1.0.6) | [下载 .smpkg](https://github.com/noway2004/Symedia-Extensions/releases/download/hot-auto-subscribe-v1.0.6/org.symedia.hot-auto-subscribe-1.0.6.smpkg) | 17 |
+| **MoviePilot 订阅同步** | [v2.1.6](https://github.com/noway2004/Symedia-Extensions/releases/tag/mp-subscribe-sync-v2.1.6) | [下载 .smpkg](https://github.com/noway2004/Symedia-Extensions/releases/download/mp-subscribe-sync-v2.1.6/org.symedia.mp-subscribe-sync-2.1.6.smpkg) | 20 |
 <!-- STATS_END -->
 
 查看[所有版本](https://github.com/noway2004/Symedia-Extensions/releases) · [更新记录](CHANGELOG.md)
